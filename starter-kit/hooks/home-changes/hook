@@ -1,0 +1,9 @@
+#!/bin/sh
+# Claude Code hook command for home-changes. Runs run.mjs with Node 22+; silent and exit 0 when
+# Node is missing, so the chat is never blocked.
+dir=$(cd "$(dirname "$0")" && pwd -P)
+for n in "$(command -v node 2>/dev/null)" /opt/homebrew/bin/node /usr/local/bin/node; do
+  [ -n "$n" ] && [ -x "$n" ] && exec "$n" "$dir/run.mjs"
+done
+cat > /dev/null
+exit 0

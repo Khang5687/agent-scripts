@@ -1,0 +1,8 @@
+{
+  "id": "home-tasks",
+  "name": "Tasks",
+  "description": "Home's task board inside Paseo: today's tasks, every project, quick actions and full edits.",
+  "requirements": {
+    "paseo": ">=0.17.5"
+  }
+}
