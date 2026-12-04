@@ -9,6 +9,7 @@ This repo is the canonical place for:
 - `skills/`: reusable workflow skills, including repo-owned skills exposed by symlink
 - `scripts/`: dependency-light helpers used across projects
 - `hooks/`: local guardrails such as skill validation
+- `starter-kit/`: Paseo starter kit for a new Mac (task board, board-change hook, safety guard, agent rules, skills); its `INSTALL.md` is the guide the agent follows
 
 ## Install
 
