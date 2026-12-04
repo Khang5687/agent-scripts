@@ -11,7 +11,7 @@ try {
 	const p = JSON.parse(raw);
 	const name = p.hook_event_name;
 	let out = "";
-	if (name === "UserPromptSubmit") out = await handle("prompt", { prompt: p.prompt });
+	if (name === "UserPromptSubmit") out = await handle("prompt", { prompt: p.prompt, cwd: typeof p.cwd === "string" ? p.cwd : "" });
 	else if (name === "Stop") await handle("stop");
 	else if (name === "SessionStart" && p.source === "compact") out = await handle("compact");
 	if (out) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: name, additionalContext: out } }));

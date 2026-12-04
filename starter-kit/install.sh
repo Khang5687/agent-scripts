@@ -200,6 +200,8 @@ umask 077
   echo "TB_OPEN_BOARD_PORT='$BOARD_PORT'"
   echo "TB_PASEO_HOSTS='$HOSTS_JSON'"
   echo "TB_PASEO_CLI='$(dirname "$PASEO_MODULES")'"
+  # The paseo command: the board-change hook reads a chat's project= label with `paseo ls`.
+  echo "TB_PASEO_BIN='$PASEO_CLI'"
   echo "PASEO_HOME='$PASEO_HOME_DIR'"
   if [ "$SKIP_MACOS" = 0 ]; then echo "ELECTRON_RUN_AS_NODE='1'"; fi
 } > "$CONF_DIR/env"
@@ -355,8 +357,8 @@ ok "self-test: 'git reset --hard' blocked, 'git status' allowed"
 
 # ---------------------------------------------------------------- 8. board-changes hook
 step "8. Home board changes for the agents"
-# On each of the user's messages, a chat linked to Home cards hears what they changed on them
-# (hooks/home-changes/README.md). Node runs it for Claude Code; OMP loads it as an extension.
+# On each of the user's messages, a chat hears what they changed on its Home cards and on the other
+# cards of its project (hooks/home-changes/README.md). Node runs it for Claude Code; OMP loads it as an extension.
 HOOK_DIR="$KIT_SHARE/hooks"
 rm -rf "$HOOK_DIR.new"
 cp -R "$KIT/hooks" "$HOOK_DIR.new"

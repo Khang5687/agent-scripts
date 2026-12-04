@@ -88,9 +88,9 @@ ls ~/Documents
 Home is my own task board on this Mac: http://127.0.0.1:9831 (the Tasks screen in Paseo shows the same tasks). Read the **home-tasks** skill before you touch it: it has the API on `http://127.0.0.1:9830/api/v1` and the key in `~/.config/task-board/agent.token` (never print the key).
 
 - When I mention something I must do, a deadline, or say "later" / "remind me", propose it as a card in Home (status `suggested`) and tell me its key. I tap Add or Dismiss, or answer you in the chat.
-- When you work on a card, link your chat to it (labels `project=` and `task=`), keep its status and comments true, and mark it done when the result works.
+- When you work on a card, link your chat to it (labels `project=` and `task=`), keep its status and comments true, and mark it done when the result works. When I name a card in the chat (its key, or a title that fits one card), link your chat to it in the same turn without asking.
 - **My moves stand.** Never move a card out of `done` that I ticked done. Never re-create a card I deleted or dismissed. Write a comment on the card or tell me instead. Only my own words in the chat allow it.
-- A block that starts `Home board changes on cards linked to this chat:` lists what I changed on your cards since your last turn. A line that starts `[Home]` while you work says I just ticked, deleted or moved your card. Treat each line as my word, as if I had typed it.
+- A block that starts `Home board changes for this chat:` lists what I changed since your last turn on your cards and on the other cards of your project (your `project=` label, else your folder's repo). A line that starts `[Home]` while you work says I just ticked, deleted or moved your card. Treat each line as my word, as if I had typed it.
 - A message that starts with `[Home note]` is me writing on a card. Answer on the card, then here.
 
 ## Safety

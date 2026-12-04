@@ -1,6 +1,6 @@
 ---
 name: home-tasks
-description: "Reading and changing the user's tasks in Home, their task board on this Mac, through its API: find, add, propose, update, comment on and mark done a task; link this chat to a card; answer a [Home note], a [Home] line or a 'Home board changes' block. Use when the user mentions something they must do, a deadline, 'later', 'remind me' or 'park this'; when they say task, board, Home or to-do; when you start, wait on them, or finish work that belongs to a card; or when a message starts with [Home note] or [Home] or holds 'Home board changes on cards linked to this chat'."
+description: "Reading and changing the user's tasks in Home, their task board on this Mac, through its API: find, add, propose, update, comment on and mark done a task; link this chat to a card, also when the user names one; answer a [Home note], a [Home] line or a 'Home board changes' block. Use when the user mentions something they must do, a deadline, 'later', 'remind me' or 'park this'; when they say task, board, Home or to-do, or name a card (PER-12); when you start, wait on them, or finish work that belongs to a card; or when a message starts with [Home note] or [Home] or holds 'Home board changes for this chat'."
 ---
 
 # Home tasks
@@ -77,15 +77,22 @@ When you start real work that belongs to a card:
 
 4. **Add links** the user would open: this chat, the main files, web pages. Put them in the notes' `Links:` block (read the task, add your line at the end, PATCH `notes` with the `rev`).
 
+### Link yourself when the user names a card
+
+When the user names a card in the chat, by its key (`PER-12`) or by a title that clearly fits one card (check with `GET /projects/<project id>/tasks` or `GET /tasks/<task id>`), link this chat to it in the same turn, without asking: step 2 above (the labels, with the task id, not the title, so a rename does not break the match), plus a `paseo://h/<server id>/agent/<your agent id>` line in the card's `Links:` block (step 4). Keep your other labels. Done when `GET /tasks/<task id>/agents` lists this chat. A linked chat gets that card's `[Home]` lines and its late and due-today lines.
+
+Two cards named: label the main one, and add the link line to both (the hook also finds a chat by the link in a card's notes). A title that fits two cards, or none: ask which; do not guess. A card the user only mentions in passing is not a reason to link.
+
 ## "Home board changes" block
 
-When the user sends a message, a hook checks the cards linked to your chat (by your labels, a link to your chat in the card's notes, or a card you proposed). If the user changed any since your last turn, the message comes with `Home board changes on cards linked to this chat:` and up to 7 short lines, each ending with who did it (`by owner` is the user). Treat each line as the user's word, as if they had typed it. After a compaction you get `Home cards linked to this chat: ...` instead, and once a day per card `PER-12 is late` or `PER-12 is due today`. Nothing added means nothing changed (or Home did not answer within 2 s). Your own writes are never echoed back.
+When the user sends a message, a hook checks your chat's cards: the cards linked to your chat (by your labels, a link to your chat in the card's notes, or a card you proposed) and the other cards of your chat's Home project. Your project is your `project=` label; without one, the project named like the git repo your chat's folder is in (or whose workspace folder holds it). So a chat linked to no card still hears about its project. If the user changed any of these since your last turn, the message comes with `Home board changes for this chat:` and up to 7 short lines, each ending with who did it (`by owner` is the user). On your project's other cards only the user's changes count; on your linked cards any change does. Treat each line as the user's word, as if they had typed it. After a compaction you get `Home cards linked to this chat: ...` instead, and once a day per linked card `PER-12 is late` or `PER-12 is due today`. Nothing added means nothing changed (or Home did not answer within 2 s). Your own writes are never echoed back.
 
 - `marked done`, `moved to <status>`, `due moved`, `title changed`: adjust your work to it. Do not undo it; never write the old status or title back.
+- `card PER-12 added by owner: "<title>"`: the user made a card in your project. Read it; if it is the work you are doing, link yourself to it (above).
 - `card PER-12 deleted by owner: do not re-create it`: the user deleted the card on purpose. Do not add it again and do not change it; remove the `task=` label with `update_agent` if it still names that card. Ask only if the work itself needs a card.
 - `archived on the board by owner`: the user is done with it; no more writes to it.
 - `new comments on PER-12 (owner): ...`: read the whole thread (`GET /tasks/<task id>`) before you act on it.
-- `+N more: read the linked cards in Home`: more lines were cut; read your linked cards with the API.
+- `+N more: read ...`: more lines were cut; read those cards with the API.
 
 ## `[Home]` lines while you work
 
