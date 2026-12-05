@@ -1,0 +1,46 @@
+#!/bin/sh
+# The starter kit's git hook, for the GitHub backup choice. install.sh points git's core.hooksPath at
+# a folder where every hook name links to this file, so it runs in every repository.
+#   pre-push: gitleaks checks the commits about to leave this Mac and stops the push when one holds
+#             a password, key or token.
+#   any hook: then runs the repository's own hook from .git/hooks, if it has one, because
+#             core.hooksPath would otherwise hide it.
+name=$(basename "$0")
+own="$(git rev-parse --git-common-dir 2>/dev/null)/hooks/$name"
+
+if [ "$name" = pre-push ]; then
+  refs=$(cat)
+  # git started from an app may not have Homebrew on its PATH.
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+  if ! command -v gitleaks >/dev/null 2>&1; then
+    echo "Secret check: gitleaks is missing, so this push was stopped. Install it: brew install gitleaks" >&2
+    exit 1
+  fi
+  # One line per branch: local ref, local commit, remote ref, remote commit. All zeros = none.
+  if ! printf '%s\n' "$refs" | while read -r lref lsha rref rsha; do
+    [ -n "$lsha" ] || continue
+    case "$lsha" in *[!0]*) ;; *) continue ;; esac # a branch being deleted: nothing to check
+    case "$rsha" in
+      *[!0]*) range="$rsha..$lsha" ;;
+      *) range="$lsha --not --remotes=$1" ;; # a new branch: only commits the remote does not have
+    esac
+    gitleaks git --no-banner --no-color --redact --verbose --log-level error --log-opts="$range" . >&2 || exit 1
+  done; then
+    cat >&2 <<'EOF'
+
+Secret check (gitleaks): these commits hold what looks like a password, key or token, so the push
+was stopped and nothing was sent. Take it out of the commits before pushing. If it is not a secret,
+add its Fingerprint line to a file named .gitleaksignore in the repository. Never skip this check.
+EOF
+    exit 1
+  fi
+fi
+
+if [ -x "$own" ] && [ "$(cd "$(dirname "$own")" && pwd -P)" != "$(cd "$(dirname "$0")" && pwd -P)" ]; then
+  if [ "$name" = pre-push ]; then
+    printf '%s\n' "$refs" | "$own" "$@"
+    exit $?
+  fi
+  exec "$own" "$@"
+fi
+exit 0

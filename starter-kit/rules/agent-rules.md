@@ -70,6 +70,25 @@ ls ~/Documents
 - Never delete or overwrite a file you did not make without asking me first. Keep the old version of a document when you change it (save the new one under a new name or a dated copy).
 - Your scratch files go in `/tmp/agent-<your chat id>/` (`$PASEO_AGENT_ID`). Delete them when you are done. Delete nothing else without my OK.
 
+## Save points (git)
+
+Every folder we work in is a git repository, so any finished step can be brought back.
+
+- Before you change files in a folder, check it is a git repository (`git status`). If it is not, run `git init` there first. Never in my home folder itself or a folder that holds many projects: ask me which folder instead.
+- When you finish a piece of work (a task, a version of a document, a fix), commit it: `git add -A`, then `git commit -m "<what is done, in plain words>"`. One commit per finished piece. Never on a timer, never half-done work.
+- Look at `git status` before you commit. Passwords, keys, `.env` files and big files (videos, disk images, anything over about 50 MB) stay out: add them to `.gitignore`. Git is poor at big binary files; Time Machine backs those up.
+- Never rewrite or throw away history (`git reset --hard`, `git push --force`, deleting `.git`). To undo a step, make a new commit that undoes it, or ask me.
+
+<!-- with: github -->
+## GitHub backup
+
+My work is backed up to private repositories on my GitHub account.
+
+- After each commit, push it: `git push`. A folder with no GitHub copy yet: ask me once for its name, then `gh repo create <name> --private --source . --push`. Always `--private`, never public.
+- A secret check (gitleaks) runs before every push. When it stops a push, stop too: tell me the file and line it names (never the secret itself), and we take it out together. Never skip the check (`--no-verify`) or turn it off.
+- `gh` says I am not logged in: give me `gh auth login --hostname github.com --web --git-protocol https && gh auth setup-git` to run in my own Terminal. Never ask me for a token or a password.
+
+<!-- end: github -->
 ## Check before you claim
 
 - Never say something is done, sent, broken or missing after one look. Check a second way first. Until then say "not confirmed yet".
@@ -83,6 +102,7 @@ ls ~/Documents
 - Write plainly (the unslop skill): no filler, no em dashes, active voice, plain words.
 - For a long document we write together, use the doc-coauthoring skill.
 
+<!-- with: home -->
 ## My task board (Home)
 
 Home is my own task board on this Mac: http://127.0.0.1:9831 (the Tasks screen in Paseo shows the same tasks). Read the **home-tasks** skill before you touch it: it has the API on `http://127.0.0.1:9830/api/v1` and the key in `~/.config/task-board/agent.token` (never print the key).
@@ -93,6 +113,7 @@ Home is my own task board on this Mac: http://127.0.0.1:9831 (the Tasks screen i
 - A block that starts `Home board changes for this chat:` lists what I changed since your last turn on your cards and on the other cards of your project (your `project=` label, else your folder's repo). A line that starts `[Home]` while you work says I just ticked, deleted or moved your card. Treat each line as my word, as if I had typed it.
 - A message that starts with `[Home note]` is me writing on a card. Answer on the card, then here.
 
+<!-- end: home -->
 ## Safety
 
 - Never open or print passwords, keys, tokens or `.env` files. A tool may use a key file (like the Home key in a `curl` call), but its contents never appear in a reply, a file or a card.
