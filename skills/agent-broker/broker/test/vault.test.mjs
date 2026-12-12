@@ -315,12 +315,22 @@ test('list shows names, site, notes and yes/no per field; never a value', () => 
 test('add stores site, username, password, 2FA key and visible notes; the same name asks before replacing', async () => {
   const r = owner(['add', 'gitlab'], 'gitlab.com\nken@example.test\nadd-Passw0rd-Zz1!\nJBSWY3DPEHPK3PXP\nuse the work account\nlog in with the EU region\n\nstray line after the notes\n');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Website: Username: Password \(hidden\): 2FA key \(hidden, blank = none\): /);
+  assert.match(r.stdout, /Websites \(several ok, separated by spaces\): Username: Password \(hidden\): 2FA key \(hidden, blank = none\): /);
   assert.match(r.stdout, /Notes are NOT secret/);
   assert.match(r.stdout, /\+ Saved "gitlab" in the Agents space\.\n# No agent may use it until you say yes\./);
   const stored = JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.find((i) => i.name === 'gitlab');
   assert.deepEqual({ ...stored, id: undefined }, { id: undefined, name: 'gitlab', uris: ['https://gitlab.com'], username: 'ken@example.test', password: 'add-Passw0rd-Zz1!', totp: 'JBSWY3DPEHPK3PXP', notes: 'use the work account\nlog in with the EU region' });
   assert.match(agent(['list']).stdout, /note: use the work account\n +note: log in with the EU region\n/);
+
+  const two = owner(['add', 'xda'], 'xda-developers.com, forum.xda-developers.com xda-developers.com\nu@example.test\nxda-Passw0rd-Zz1!\n\n\n');
+  assert.equal(two.status, 0, two.stderr);
+  const xda = JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.find((i) => i.name === 'xda');
+  assert.deepEqual(xda.uris, ['https://xda-developers.com', 'https://forum.xda-developers.com']);
+  assert.match(agent(['list']).stdout, /xda +xda-developers\.com +user yes.*\n +also: forum\.xda-developers\.com\n/);
+  const { siteMatches } = await import('../bin/vault-fill.mjs');
+  assert.ok(siteMatches('https://forum.xda-developers.com/login', xda.uris));
+  assert.ok(!siteMatches('https://xda-developers.evil.test/login', xda.uris));
+  assert.match(owner(['add', 'bad3'], 'good.example.test vercel.app\nu\nhunter2-long\n\n\n').stderr, /"vercel\.app" is not a site/);
 
   const no = owner(['add', 'gitlab'], 'n\n');
   assert.match(no.stdout, /"gitlab" already exists in the Agents space\. Replace it\? \[y\/N\]: Left as it was\./);

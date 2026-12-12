@@ -255,7 +255,9 @@ async function list() {
   for (const i of items.sort((a, b) => a.name.localeCompare(b.name))) {
     const m = itemMeta(i);
     const scrub = makeScrubber(itemSecrets(i));
-    out(`${m.name.padEnd(w)}${(m.site.replace(/^https?:\/\//, '') || '-').padEnd(26)}user ${yn(m.user)}  password ${yn(m.password)}  2FA ${yn(m.totp)}`);
+    const [first = '', ...more] = m.sites.map((s) => s.replace(/^https?:\/\//, ''));
+    out(`${m.name.padEnd(w)}${(first || '-').padEnd(26)}user ${yn(m.user)}  password ${yn(m.password)}  2FA ${yn(m.totp)}`);
+    for (const s of more) out(`${' '.repeat(w)}also: ${s}`);
     if (m.notes) for (const l of scrub(m.notes).split('\n')) out(`${' '.repeat(w)}note: ${l}`);
   }
   out(`${items.length} login${items.length === 1 ? '' : 's'} in the Agents space`);
@@ -498,17 +500,17 @@ async function add(args) {
       const a = (await p.ask(`"${name}" already exists in the Agents space. Replace it? [y/N]: `)).trim().toLowerCase();
       if (a !== 'y' && a !== 'yes') { out('Left as it was.'); return 0; }
     }
-    const site = (await p.ask('Website: ')).trim();
+    const sites = (await p.ask('Websites (several ok, separated by spaces): ')).split(/[\s,]+/).filter(Boolean);
     const username = (await p.ask('Username: ')).trim();
     const password = await p.ask('Password (hidden): ', true);
     const totp = (await p.ask('2FA key (hidden, blank = none): ', true)).trim();
     out('Notes are NOT secret: every agent reads them with `agent-vault list`. Instructions only (e.g. "use the staging account"), never a password.');
     const notes = (await p.askLines('Notes (visible; several lines ok; an empty line ends them): ')).trim();
-    if (!site) fail('the website is empty');
-    if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: use the full name of the one site (app.example.com), not a bare top-level name, and not a name shared by many owners (vercel.app, github.io, netlify.app, pages.dev, herokuapp.com, co.uk ...)`);
+    if (!sites.length) fail('the website is empty');
+    for (const site of sites) if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: use the full name of the one site (app.example.com), not a bare top-level name, and not a name shared by many owners (vercel.app, github.io, netlify.app, pages.dev, herokuapp.com, co.uk ...)`);
     if (!password) fail('the password is empty');
     if (totp) { try { parseKey(totp); } catch (e) { fail(`the 2FA key is not usable: ${e.message}`); } }
-    const how = await withVault((v) => v.add({ name, uris: [withScheme(site)], username, password, totp, notes }));
+    const how = await withVault((v) => v.add({ name, uris: [...new Set(sites.map(withScheme))], username, password, totp, notes }));
     await note({ vault: 'add', login: name, how, by: /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner' });
     out(`+ ${how === 'replaced' ? 'Replaced' : 'Saved'} "${name}" in the Agents space.`);
     out('# No agent may use it until you say yes.');

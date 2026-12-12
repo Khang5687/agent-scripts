@@ -3,7 +3,7 @@
 //         which sees only the "Agents" organization of Ken's Vaultwarden. The robot's master password is in
 //         vault/robot.json (0600, this user's private folder, never printed); the session key lives in this process.
 //   fake  a JSON file (tests only: AGENT_BROKER_DEV_ROOT plus AGENT_VAULT_BACKEND=fake), same interface.
-// An item here is { id, name, uris: [site], username, password, totp, notes }. Callers show only itemMeta(item).
+// An item here is { id, name, uris: [sites], username, password, totp, notes }. Callers show only itemMeta(item).
 // No value ever goes on a command line: the robot password goes in the environment, items go to bw on stdin.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -16,10 +16,10 @@ export const ORG_NAME = 'Agents';
 export class VaultError extends UsageError {}
 const vaultFail = (msg) => { throw new VaultError(msg); };
 
-/** What agents may see of an item: names, site, notes, and yes/no per field. */
+/** What agents may see of an item: names, sites, notes, and yes/no per field. */
 export const itemMeta = (item) => ({
   name: item.name,
-  site: item.uris[0] ?? '',
+  sites: [...item.uris],
   notes: item.notes ?? '',
   user: Boolean(item.username),
   password: Boolean(item.password),
@@ -159,7 +159,7 @@ async function bwBackend() {
     async items() { return (await raw()).map(itemFromBw); },
     async add(item) {
       const existing = (await raw()).find((i) => i.name.toLowerCase() === item.name.toLowerCase());
-      const login = { uris: [{ match: null, uri: item.uris[0] }], username: item.username, password: item.password, totp: item.totp || null };
+      const login = { uris: item.uris.map((uri) => ({ match: null, uri })), username: item.username, password: item.password, totp: item.totp || null };
       const encode = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
       if (existing) {
         await bw(['edit', 'item', existing.id], { session, input: encode({ ...existing, name: item.name, notes: item.notes || null, login: { ...existing.login, ...login } }) });
