@@ -67,7 +67,7 @@ agent-vault grants                    # what the owner has allowed, what waits, 
 - **Read the notes in `list`**: the owner writes how to use a login there ("staging project only"). Notes are visible to
   agents on purpose, so they never hold secrets.
 - **Browser**: open the sign-in page yourself (a Chrome with `--remote-debugging-port=<port>`), then `fill`. The page
-  must be https and on the login's own site (or a subdomain); any other page is refused with nothing typed. Keep the
+  must be https on the login's own site (or a subdomain), or plain http only on this machine (localhost, 127.0.0.1) with the login's port; any other page is refused with nothing typed. Keep the
   page open until `fill` answers. It prints only `ok: ...` or `failed: <step and reason>`.
 - **Exit 3 = "not allowed yet"**: no yes covers this login for this project. It made a request `R<n>` and printed
   `sudo agent-vault allow R<n>`. Post that exact line to the owner as a numbered command (`C1: ...`, in a bash block),
