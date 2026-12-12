@@ -63,7 +63,9 @@ chmod 700 "$HOME_D"
 
 echo "2/7 broker and its own Node in $ROOT"
 mkdir -p "$ROOT/bin" "$ROOT/node/bin" "$ROOT/node/lib/node_modules"
-cp "$NODE_DIR/bin/node" "$ROOT/node/bin/node"
+# Copy then rename: cp onto a node that is running (an open `agent-vault add` prompt) fails "Text file busy".
+cp "$NODE_DIR/bin/node" "$ROOT/node/bin/node.new"
+mv -f "$ROOT/node/bin/node.new" "$ROOT/node/bin/node"
 rm -rf "$ROOT/node/lib/node_modules/npm"
 cp -R "$NODE_DIR/lib/node_modules/npm" "$ROOT/node/lib/node_modules/npm"
 ln -sf ../lib/node_modules/npm/bin/npm-cli.js "$ROOT/node/bin/npm"
