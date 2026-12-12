@@ -5,7 +5,8 @@
 // Where the logins live: vault-backend.mjs. Typing them in: vault-fill.mjs. Guide: skills/agent-broker/SKILL.md
 //
 // Files (all 0600, in _deployer's private folders):
-//   queue/R<n>.json        a request waiting for a yes (the broker's own queue; kind "vault"; approve/reject/pending see it)
+//   queue/R<n>.json        a request waiting for a yes (the broker's own queue; kind "vault"; approve/reject/pending see it).
+//                          A use request has no `want`; `want: "site"` asks to add one website to a login (owner Q321).
 //   vault/grants/G<n>.json a yes: login + project + once | until <time> | always. Beside it, markers that only ever
 //                          appear: G<n>.spent (a `once` was used: created with O_EXCL, so two callers cannot both win)
 //                          and G<n>.ended (revoked)
@@ -59,6 +60,11 @@ export const checkLogin = (name) => (LOGIN_NAME.test(name ?? '') ? name : fail(`
 export const chatId = (raw) => (/^[A-Za-z0-9._-]{1,64}$/.test(raw ?? '') ? raw : 'unknown');
 const shortChat = (c) => (c.length > 12 ? c.slice(0, 8) : c);
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+const isSiteReq = (r) => r.want === 'site';
+const sameSite = (a, b) => same(String(a).replace(/\/+$/, ''), String(b).replace(/\/+$/, ''));
+const SITE_RULE = 'use the full name of the one site (app.example.com), not a bare top-level name, and not a name shared by many owners (vercel.app, github.io, netlify.app, pages.dev, herokuapp.com, co.uk ...)';
+/** One line naming a waiting request: what it asks for. */
+const reqWhat = (q) => (q.site ? `website ${q.site.replace(/^https?:\/\//, '')} for ${q.login}` : `${q.login} for ${q.project}`);
 
 /** { key, name, folder }: the registered project of the folder, else its git top level. The yes belongs to the key. */
 export async function scopeOf(cwd) {
@@ -185,7 +191,7 @@ export async function report(now = Date.now()) {
       for (const u of mine) byChat[u.chat] = (byChat[u.chat] ?? 0) + 1;
       return { id: g.id, login: g.login, project: g.project.name, projectKey: g.project.key, kind: g.kind, until: g.until ?? null, allowedBy: g.allowedBy, createdAt: g.createdAt, uses: mine.length, byChat };
     }),
-    waiting: (await vaultRequests()).filter((r) => r.status === 'pending').map((r) => ({ id: r.id, login: r.login, project: r.project.name, chat: r.chat, createdAt: r.createdAt })),
+    waiting: (await vaultRequests()).filter((r) => r.status === 'pending').map((r) => ({ id: r.id, login: r.login, project: r.project.name, chat: r.chat, createdAt: r.createdAt, ...(isSiteReq(r) && { site: r.site }) })),
     last: useRows.slice(-10).reverse().map((u) => ({ at: u.at, login: u.login, project: u.project, chat: u.chat, kind: u.kind, ok: u.ok, step: u.step })),
   };
 }
@@ -199,7 +205,7 @@ const STATUS_WRITER = process.env.AGENT_VAULT_STATUS_WRITER || '/usr/local/lib/o
 const STATUS_DIR = DEV ? process.env.AGENT_VAULT_STATUS_DIR : '/srv/omen-status';
 
 export function statusLine(r) {
-  const waiting = r.waiting.length ? `${r.waiting.length} waiting (${r.waiting.map((q) => `${q.id} ${q.login} for ${q.project}`).join(', ')})` : 'nothing waiting';
+  const waiting = r.waiting.length ? `${r.waiting.length} waiting (${r.waiting.map((q) => `${q.id} ${reqWhat(q)}`).join(', ')})` : 'nothing waiting';
   const live = r.live.length ? `${r.live.length} live (${r.live.map((g) => `${g.login} ${g.project} ${g.kind === 'timed' ? `until ${g.until.slice(0, 16).replace('T', ' ')}Z` : g.kind}`).join(', ')})` : 'no live yes';
   const last = r.last[0] ? `; last: ${r.last[0].login} ${r.last[0].project} ${r.last[0].ok === false ? 'failed' : r.last[0].ok ? 'ok' : 'started'}` : '';
   return { result: r.waiting.length ? 'warn' : 'ok', summary: `${waiting}; ${live}${last}`.slice(0, 400) };
@@ -234,7 +240,7 @@ function renderReport(r, now = new Date()) {
     lines.push(`${g.login.padEnd(w1)}${g.project.padEnd(w2)}${when}${g.kind === 'once' && !g.uses ? ', unused' : ''}`);
     if (g.uses) lines.push(`${' '.repeat(w1)}used ${g.uses}x: ${chats.join(', ')}`);
   }
-  for (const q of r.waiting) lines.push(`${'waiting'.padEnd(w1)}${q.id} ${q.login} for ${q.project} (chat ${shortChat(q.chat)})`);
+  for (const q of r.waiting) lines.push(`${'waiting'.padEnd(w1)}${q.id} ${reqWhat(q)} (chat ${shortChat(q.chat)})`);
   if (!lines.length) lines.push('no live yes, nothing waiting');
   if (r.last.length) {
     lines.push('', 'last uses:');
@@ -292,7 +298,7 @@ async function fill(cwd, args) {
       return null;
     }
   };
-  const waiting = async (name) => (await vaultRequests()).find((r) => r.status === 'pending' && same(r.login, name) && r.project.key === scope.key && r.chat === chat);
+  const waiting = async (name) => (await vaultRequests()).find((r) => r.status === 'pending' && !isSiteReq(r) && same(r.login, name) && r.project.key === scope.key && r.chat === chat);
   const ask = async (name, known) => {
     const existing = known ?? (await waiting(name));
     const id = existing?.id ?? await newRecord(dirs().requests, 'R', { kind: 'vault', login: name, project: scope, chat, use: USE, status: 'pending', createdAt: new Date().toISOString() });
@@ -316,7 +322,7 @@ async function fill(cwd, args) {
   const item = await openItem();
   if (!item) return 1;
   if (!item.uris.length) {
-    out(`failed: "${item.name}" has no website saved, so no page can match it (the owner: agent-vault add ${item.name})`);
+    out(`failed: "${item.name}" has no website yet, so no page can match it. Suggest one: agent-vault site ${item.name} <website> (Ken approves it)`);
     return 1;
   }
   const scrub = makeScrubber(itemSecrets(item));
@@ -352,12 +358,40 @@ async function fill(cwd, args) {
   return 1;
 }
 
+/** An agent suggests a website for a login (Q321): a request; the site is added only on Ken's yes. */
+async function suggestSite(cwd, args) {
+  const { opts, positional } = parseArgs(args, { chat: 'string' });
+  if (positional.length !== 2) fail('usage: agent-vault site <name> <website>   (asks Ken to add that website to the login)');
+  const login = checkLogin(positional[0]);
+  const site = withScheme(positional[1].trim());
+  if (!siteEntryUsable(site)) fail(`"${positional[1]}" is not a site a login can be tied to: ${SITE_RULE}`);
+  const chat = chatId(opts.chat);
+  const scope = await scopeOf(cwd);
+  await ensure();
+  let item;
+  try {
+    item = await withVault(async (v) => findItem(await v.items(), login));
+  } catch (e) {
+    if (!(e instanceof VaultError)) throw e;
+    out(`failed: vault: ${e.message}`);
+    return 1;
+  }
+  if (item.uris.some((u) => sameSite(u, site))) { out(`"${item.name}" already has ${site}; nothing to ask.`); return 0; }
+  const known = (await vaultRequests()).find((r) => r.status === 'pending' && isSiteReq(r) && same(r.login, item.name) && sameSite(r.site, site));
+  const id = known?.id ?? await newRecord(dirs().requests, 'R', { kind: 'vault', want: 'site', site, login: item.name, project: scope, chat, use: `add the website ${site} to this login`, status: 'pending', createdAt: new Date().toISOString() });
+  if (!known) await note({ vault: 'ask-site', request: id, login: item.name, site, project: scope.name, chat });
+  out(known ? `Request ${id} for this website is already waiting for Ken.` : `Request ${id} sent to Ken: add ${site} to "${item.name}".`);
+  out(`Ask Ken to run:  sudo agent-vault allow ${id}`);
+  return WAITING;
+}
+
 export async function agentVerb(cwd, [verb, ...args]) {
   switch (verb) {
     case 'list': return list();
     case 'fill': return fill(cwd, args);
+    case 'site': return suggestSite(cwd, args);
     case 'grants': return grantsVerb(args);
-    default: return fail(`unknown vault verb: ${verb ?? '(none)'}. Agents use: list, fill <name> --port <cdp port>, grants`);
+    default: return fail(`unknown vault verb: ${verb ?? '(none)'}. Agents use: list, fill <name> --port <cdp port>, site <name> <website>, grants`);
   }
 }
 
@@ -416,6 +450,7 @@ async function allow(args) {
   const req = await loadRequest(positional[0]);
   if (req.status !== 'pending') fail(`request ${req.id} is ${req.status}`);
   const by = /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner';
+  if (isSiteReq(req)) return allowSite(req, by);
   out(`Request ${req.id}\n  Login    ${req.login}\n  Project  ${req.project.name}\n  Folder   ${req.project.folder}\n  Chat     ${shortChat(req.chat)}\n  Use      ${req.use}`);
   const p = prompter();
   try {
@@ -445,13 +480,45 @@ async function allow(args) {
     const now = new Date();
     const id = await newRecord(dirs().grants, 'G', { login: req.login, project: req.project, kind, ...(until && { until }), createdAt: now.toISOString(), allowedBy: by, request: req.id });
     await saveRequest({ ...req, status: 'allowed', grant: id, decidedAt: now.toISOString(), decidedBy: by });
-    for (const other of await vaultRequests()) { // waiting asks for the same login in the same project are answered too
-      if (other.id !== req.id && other.status === 'pending' && same(other.login, req.login) && other.project.key === req.project.key) await saveRequest({ ...other, status: 'allowed', grant: id, decidedAt: now.toISOString(), decidedBy: by });
+    for (const other of await vaultRequests()) { // waiting use asks for the same login in the same project are answered too
+      if (other.id !== req.id && other.status === 'pending' && !isSiteReq(other) && same(other.login, req.login) && other.project.key === req.project.key) await saveRequest({ ...other, status: 'allowed', grant: id, decidedAt: now.toISOString(), decidedBy: by });
     }
     await note({ vault: 'allow', request: req.id, grant: id, login: req.login, project: req.project.name, chat: req.chat, kind, until, by });
     const what = `${req.project.name} may use ${req.login}`;
     out(kind === 'once' ? `+ ${what} once.` : kind === 'always' ? `+ ${what}. No end time.` : `+ ${what} until ${fmtWhen(until, now)}.`);
     out(`# Undo: sudo agent-vault revoke ${req.login}`);
+    return 0;
+  } finally {
+    p.close();
+  }
+}
+
+/** Yes or no to a website an agent suggested. A yes adds it to the login; using the login still needs its own yes. */
+async function allowSite(req, by) {
+  out(`Request ${req.id}\n  Login    ${req.login}\n  Add      ${req.site}\n  Asked in ${req.project.name} (${req.project.folder})\n  Chat     ${shortChat(req.chat)}`);
+  out('The vault types this login only on its websites. Say yes only if this is really the site of this login.');
+  const p = prompter();
+  try {
+    let a;
+    do a = (await p.ask('? y add it  n no: ')).trim().toLowerCase(); while (!['y', 'yes', 'n', 'no'].includes(a));
+    await stillPending(req.id);
+    const now = new Date().toISOString();
+    if (a[0] === 'n') {
+      await saveRequest({ ...req, status: 'denied', decidedAt: now, decidedBy: by });
+      await note({ vault: 'deny-site', request: req.id, login: req.login, site: req.site, project: req.project.name, chat: req.chat, by });
+      out(`Said no to ${req.id}. The website was not added.`);
+      return 0;
+    }
+    await withVault(async (v) => {
+      const item = findItem(await v.items(), req.login);
+      if (!item.uris.some((u) => sameSite(u, req.site))) await v.add({ ...item, uris: [...item.uris, req.site] });
+    });
+    for (const r of await vaultRequests()) {
+      if (r.status === 'pending' && isSiteReq(r) && same(r.login, req.login) && sameSite(r.site, req.site)) await saveRequest({ ...r, status: 'allowed', decidedAt: now, decidedBy: by });
+    }
+    await note({ vault: 'allow-site', request: req.id, login: req.login, site: req.site, project: req.project.name, chat: req.chat, by });
+    out(`+ Added ${req.site} to "${req.login}".`);
+    out('# Agents still need your yes to use the login.');
     return 0;
   } finally {
     p.close();
@@ -500,19 +567,19 @@ async function add(args) {
       const a = (await p.ask(`"${name}" already exists in the Agents space. Replace it? [y/N]: `)).trim().toLowerCase();
       if (a !== 'y' && a !== 'yes') { out('Left as it was.'); return 0; }
     }
-    const sites = (await p.ask('Websites (several ok, separated by spaces): ')).split(/[\s,]+/).filter(Boolean);
+    const sites = (await p.ask('Websites (several ok, separated by spaces; blank = an agent suggests one): ')).split(/[\s,]+/).filter(Boolean);
     const username = (await p.ask('Username: ')).trim();
     const password = await p.ask('Password (hidden): ', true);
     const totp = (await p.ask('2FA key (hidden, blank = none): ', true)).trim();
     out('Notes are NOT secret: every agent reads them with `agent-vault list`. Instructions only (e.g. "use the staging account"), never a password.');
     const notes = (await p.askLines('Notes (visible; several lines ok; an empty line ends them): ')).trim();
-    if (!sites.length) fail('the website is empty');
-    for (const site of sites) if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: use the full name of the one site (app.example.com), not a bare top-level name, and not a name shared by many owners (vercel.app, github.io, netlify.app, pages.dev, herokuapp.com, co.uk ...)`);
+    for (const site of sites) if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: ${SITE_RULE}`);
     if (!password) fail('the password is empty');
     if (totp) { try { parseKey(totp); } catch (e) { fail(`the 2FA key is not usable: ${e.message}`); } }
     const how = await withVault((v) => v.add({ name, uris: [...new Set(sites.map(withScheme))], username, password, totp, notes }));
     await note({ vault: 'add', login: name, how, by: /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner' });
     out(`+ ${how === 'replaced' ? 'Replaced' : 'Saved'} "${name}" in the Agents space.`);
+    if (!sites.length) out('# No website yet: an agent suggests one (agent-vault site), you approve it.');
     out('# No agent may use it until you say yes.');
     return 0;
   } finally {

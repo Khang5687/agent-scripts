@@ -1,6 +1,6 @@
 ---
 name: agent-broker
-description: "Use for Netlify, Vercel, Supabase or Apify work (deploys, logs, SQL, migrations, actors), API tokens or .env secrets, Docker Compose secrets on a Linux homelab, adding a project/account, or signing in to a website with one of Ken's logins (agent-vault: the vault types it, the agent never sees it)."
+description: "Use for Netlify, Vercel, Supabase or Apify work (deploys, logs, SQL, migrations, actors), API tokens or .env secrets, Docker Compose secrets on a Linux homelab, or adding a project/account. Website logins: the agent-vault skill."
 ---
 
 # Agent broker
@@ -54,35 +54,7 @@ agent-broker <service> <action> [options]
 
 ## Logins (agent-vault)
 
-To sign in to a website (Linux homelab; needs the owner's one-time setup, see "Owner: Linux commands" step 8), use
-`agent-vault`. The owner keeps logins in the Vaultwarden space "Agents". **You never see a value**: no password, no
-username, no 2FA code is ever printed, logged or returned. The tool types them into the sign-in page of YOUR browser.
-
-```sh
-agent-vault list                      # names, site, notes, which parts exist (user / password / 2FA yes or no)
-agent-vault fill <name> --port 9222   # types the login into the open sign-in page; port = your browser's debugging port
-agent-vault grants                    # what the owner has allowed, what waits, last uses
-```
-
-- **Read the notes in `list`**: the owner writes how to use a login there ("staging project only"). Notes are visible to
-  agents on purpose, so they never hold secrets.
-- **Browser**: open the sign-in page yourself (a Chrome with `--remote-debugging-port=<port>`), then `fill`. The page
-  must be https on the login's own site (or a subdomain), or plain http only on this machine (localhost, 127.0.0.1) with the login's port; any other page is refused with nothing typed. Keep the
-  page open until `fill` answers. It prints only `ok: ...` or `failed: <step and reason>`.
-- **Exit 3 = "not allowed yet"**: no yes covers this login for this project. It made a request `R<n>` and printed
-  `sudo agent-vault allow R<n>`. Post that exact line to the owner as a numbered command (`C1: ...`, in a bash block),
-  then wait; run the same `fill` again after he says it is done. Do not loop on it. Asking again while the request is
-  waiting only repeats the same line.
-- **A yes** is per login and per project (the git folder, or the registered broker project), for all chats of that
-  project: `once`, `always`, or a length. A `once` is spent as soon as the page is accepted, even if sign-in then fails.
-- **Failures name the step** (`captcha`, `SMS code`, `phone approval`, no 2FA key, wrong password, wrong site). A person
-  must finish captchas, SMS and phone approvals. A wrong password is tried at most twice and the fields are cleared.
-- Never try to read a login another way (the Bitwarden app, `bw`, the vault files, the browser's saved passwords, the
-  page's fields after `fill`). `agent-vault add`, `allow`, `revoke` are the owner's.
-- **A guard, not a wall.** The site check stops accidents: a page on the wrong site, a redirect, a typo, a value in
-  output. It does not stop an agent that tries on purpose: an agent that owns the browser's debug port can run a fake
-  debug port on a made-up page and read what is typed, or read the field itself. Never try. The owner's yes, the use
-  trail (`agent-vault grants`) and the rule above are what hold.
+Signing in to a website with one of Ken's logins is the **agent-vault** skill (`agent-vault list | fill | site | grants`).
 
 ## New project
 

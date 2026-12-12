@@ -21,6 +21,7 @@ agent-vault: logins for agents; no value is ever shown
   agent-vault list                       the logins in the Agents space: name, site, notes, which parts exist
   agent-vault fill <name> --port <cdp>   type the login into the sign-in page open in the browser on that debugging
                                          port. Without the owner's yes it makes a request and exits 3.
+  agent-vault site <name> <website>      suggest a website for a login; the owner approves it (exit 3 = waiting)
   agent-vault grants                     live yeses, waiting requests, last uses   (--json for the control room)
   sudo agent-vault allow R<n>            owner: read a request, say once / always / a length (30m 3h 7d 1w)
   sudo agent-vault revoke <name>|all [--project <folder>]    owner: take yeses back now
@@ -30,7 +31,7 @@ EOF
 
 case "${1:-}" in
   list | grants) exec "${BROKER[@]}" vault "$@" ;;
-  fill)
+  fill | site)
     chat=()
     [[ ${PASEO_AGENT_ID:-} =~ ^[A-Za-z0-9._-]{1,64}$ ]] && chat=(--chat "$PASEO_AGENT_ID")
     exec "${BROKER[@]}" vault "$@" ${chat[@]+"${chat[@]}"}

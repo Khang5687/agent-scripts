@@ -29,7 +29,7 @@ const HELP = `agent-broker <service> <action> [options]      run inside the proj
                              user can join a unit's cgroup, so a caller that does is not told apart)
   agent-broker key <group> <KEY>   for a program's key line (OMP apiKey "!..."): prints that one value to the
                              program the group's program grant names; refused for anything else
-  agent-broker vault list | fill <name> --port <cdp> | grants     logins from the owner's Agents vault, typed into a
+  agent-broker vault list | fill <name> --port <cdp> | site <name> <website> | grants     logins from the owner's Agents vault, typed into a
                              sign-in page for you after the owner's yes; no value is ever shown (normally run as
                              \`agent-vault ...\`, see the skill's "Logins" section)
   agent-broker health        can the broker serve every key its groups promise? one line, no values; exit 0 = healthy

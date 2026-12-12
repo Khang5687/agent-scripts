@@ -310,12 +310,45 @@ test('list shows names, site, notes and yes/no per field; never a value', () => 
   assert.match(r.stdout, /2 logins in the Agents space/);
 });
 
+test('an agent suggests a website; it is added only on the owner\'s yes, and a use still needs its own yes', async () => {
+  const fitup = await repo('fitup');
+  const add = owner(['add', 'nosite'], '\nu@example.test\nnosite-Passw0rd-Zz1!\n\n\n');
+  assert.equal(add.status, 0, add.stderr);
+  assert.match(add.stdout, /No website yet: an agent suggests one/);
+  const stored = async () => JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.find((i) => i.name === 'nosite');
+  assert.deepEqual((await stored()).uris, []);
+  assert.match(agent(fillArgs('nosite', 'chat-site'), { cwd: fitup }).stdout, /Request R\d+/); // a use request, waiting
+  const useId = requestId(agent(fillArgs('nosite', 'chat-site'), { cwd: fitup }));
+
+  assert.match(agent(['site', 'nosite', 'vercel.app'], { cwd: fitup }).stderr, /not a site a login can be tied to/);
+  const ask = agent(['site', 'nosite', 'forum.example.test', '--chat', 'chat-site'], { cwd: fitup });
+  assert.equal(ask.status, 3, ask.stderr);
+  const id = requestId(ask);
+  assert.notEqual(id, useId);
+  assert.match(agent(['site', 'nosite', 'https://forum.example.test/'], { cwd: fitup }).stdout, new RegExp(`Request ${id} for this website is already waiting`));
+  assert.match(agent(['grants']).stdout, new RegExp(`${id} website forum\\.example\\.test for nosite`));
+
+  const yes = owner(['allow', id], 'maybe\ny\n');
+  assert.equal(yes.status, 0, yes.stderr);
+  assert.match(yes.stdout, /Add +https:\/\/forum\.example\.test/);
+  assert.match(yes.stdout, /\+ Added https:\/\/forum\.example\.test to "nosite"\.\n# Agents still need your yes to use the login\./);
+  const after = await stored();
+  assert.deepEqual(after.uris, ['https://forum.example.test']);
+  assert.equal(after.password, 'nosite-Passw0rd-Zz1!');
+  assert.match(agent(['grants']).stdout, new RegExp(`${useId} nosite for fitup`), 'the use request is still waiting');
+  assert.equal(agent(['site', 'nosite', 'forum.example.test'], { cwd: fitup }).status, 0);
+
+  const other = requestId(agent(['site', 'nosite', 'evil.example.test'], { cwd: fitup }));
+  assert.match(owner(['allow', other], 'n\n').stdout, /The website was not added/);
+  assert.deepEqual((await stored()).uris, ['https://forum.example.test']);
+});
+
 // ---- add: the fake vault, then the real backend's command lines against a stand-in bw ----------------------------
 
 test('add stores site, username, password, 2FA key and visible notes; the same name asks before replacing', async () => {
   const r = owner(['add', 'gitlab'], 'gitlab.com\nken@example.test\nadd-Passw0rd-Zz1!\nJBSWY3DPEHPK3PXP\nuse the work account\nlog in with the EU region\n\nstray line after the notes\n');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Websites \(several ok, separated by spaces\): Username: Password \(hidden\): 2FA key \(hidden, blank = none\): /);
+  assert.match(r.stdout, /Websites \(several ok, separated by spaces; blank = an agent suggests one\): Username: Password \(hidden\): 2FA key \(hidden, blank = none\): /);
   assert.match(r.stdout, /Notes are NOT secret/);
   assert.match(r.stdout, /\+ Saved "gitlab" in the Agents space\.\n# No agent may use it until you say yes\./);
   const stored = JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.find((i) => i.name === 'gitlab');

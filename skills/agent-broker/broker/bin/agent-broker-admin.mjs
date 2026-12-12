@@ -473,7 +473,7 @@ async function pending() {
   for (const req of await vaultRequests()) {
     if (req.status !== 'pending') continue;
     n++;
-    console.log(`${req.id}  ${req.project.name}  ${req.createdAt}\n  login ${req.login}, chat ${req.chat}: sudo agent-vault allow ${req.id}`);
+    console.log(`${req.id}  ${req.project.name}  ${req.createdAt}\n  ${req.want === 'site' ? `add website ${req.site} to login ${req.login}` : `login ${req.login}`}, chat ${req.chat}: sudo agent-vault allow ${req.id}`);
   }
   if (!n) console.log('nothing waiting');
   return 0;
