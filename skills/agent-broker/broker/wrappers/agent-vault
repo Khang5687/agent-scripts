@@ -25,7 +25,7 @@ agent-vault: logins for agents; no value is ever shown
   agent-vault grants                     live yeses, waiting requests, last uses   (--json for the control room)
   sudo agent-vault allow R<n>            owner: read a request, say once / always / a length (30m 3h 7d 1w)
   sudo agent-vault revoke <name>|all [--project <folder>]    owner: take yeses back now
-  agent-vault add <name>                 owner: add or replace a login (hidden typing; asks the owner's password)
+  agent-vault add <name> [--site <web>]  owner: add or replace a login (hidden typing; asks the owner's password)
 EOF
 }
 

@@ -365,6 +365,12 @@ test('add stores site, username, password, 2FA key and visible notes; the same n
   assert.ok(!siteMatches('https://xda-developers.evil.test/login', xda.uris));
   assert.match(owner(['add', 'bad3'], 'good.example.test vercel.app\nu\nhunter2-long\n\n\n').stderr, /"vercel\.app" is not a site/);
 
+  const pre = owner(['add', 'pre', '--site', 'pre.example.test', '--site', 'eu.pre.example.test'], 'u@example.test\npre-Passw0rd-Zz1!\n\n\n');
+  assert.equal(pre.status, 0, pre.stderr);
+  assert.match(pre.stdout, /Websites: pre\.example\.test eu\.pre\.example\.test\nUsername: /);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.find((i) => i.name === 'pre').uris, ['https://pre.example.test', 'https://eu.pre.example.test']);
+  assert.match(owner(['add', 'pre2', '--site', 'github.io'], '').stderr, /"github\.io" is not a site/);
+
   const no = owner(['add', 'gitlab'], 'n\n');
   assert.match(no.stdout, /"gitlab" already exists in the Agents space\. Replace it\? \[y\/N\]: Left as it was\./);
   const yes = owner(['add', 'gitlab'], 'y\ngitlab.com\nken2@example.test\nnew-Passw0rd-Zz1!\n\n\n');

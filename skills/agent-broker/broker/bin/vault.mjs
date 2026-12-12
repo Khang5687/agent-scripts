@@ -556,9 +556,11 @@ async function revoke(args) {
 const withScheme = (s) => (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
 
 async function add(args) {
-  const { opts, positional } = parseArgs(args, { by: 'string' });
-  if (positional.length !== 1) fail('usage: agent-vault add <name>');
+  const { opts, positional } = parseArgs(args, { by: 'string', site: 'list' });
+  if (positional.length !== 1) fail('usage: agent-vault add <name> [--site <website>]...   (websites are not secret, so they may be on the command line; the rest is asked)');
   const name = checkLogin(positional[0]);
+  const given = (opts.site ?? []).flatMap((s) => s.split(/[\s,]+/)).filter(Boolean);
+  for (const site of given) if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: ${SITE_RULE}`);
   needTerminal();
   const already = (await withVault((v) => v.items())).some((i) => same(i.name, name));
   const p = prompter();
@@ -567,7 +569,9 @@ async function add(args) {
       const a = (await p.ask(`"${name}" already exists in the Agents space. Replace it? [y/N]: `)).trim().toLowerCase();
       if (a !== 'y' && a !== 'yes') { out('Left as it was.'); return 0; }
     }
-    const sites = (await p.ask('Websites (several ok, separated by spaces; blank = an agent suggests one): ')).split(/[\s,]+/).filter(Boolean);
+    let sites = given;
+    if (sites.length) out(`Websites: ${sites.join(' ')}`);
+    else sites = (await p.ask('Websites (several ok, separated by spaces; blank = an agent suggests one): ')).split(/[\s,]+/).filter(Boolean);
     const username = (await p.ask('Username: ')).trim();
     const password = await p.ask('Password (hidden): ', true);
     const totp = (await p.ask('2FA key (hidden, blank = none): ', true)).trim();

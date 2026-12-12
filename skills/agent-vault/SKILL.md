@@ -15,8 +15,9 @@ returned. Runs on the Omen (Linux); the Mac has no `agent-vault`.
    password / 2FA yes or no). Read the notes: Ken writes how to use the login there ("staging account only").
    Done when you have the login's name, or know it is missing.
 2. **Login missing**: suggest Ken add it. Give him the command as a numbered C-command in a bash block, with the name
-   you will use, and say which website and what for:
-   `sudo agent-vault add <name>` (he types websites, username, password, 2FA key and notes himself). Wait for him.
+   you will use and every website the login is for, filled in, and say what it is for:
+   `sudo agent-vault add <name> --site <website> [--site <website>]`. Websites are not secret, so you fill them in;
+   he types username, password, 2FA key and notes himself at the prompts. Wait for him.
 3. **Website missing or wrong**: the login has no website, or the sign-in page is on a site the login does not list
    (`fill` says `wrong site`, or a second domain such as `forum.` or a regional site). Suggest the site:
    `agent-vault site <name> <website>`. It prints `sudo agent-vault allow R<n>` and exits 3: send that line to Ken as
