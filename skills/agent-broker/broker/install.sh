@@ -55,6 +55,7 @@ else
   # The owner's group: reads the project folders (Ubuntu homes are 750), as staff does on a Mac. docker: runs compose.
   usermod -aG "$(id -gn "$OWNER")" _deployer
   if getent group docker >/dev/null; then usermod -aG docker _deployer; else echo "  note: no docker group yet; rerun after installing Docker" >&2; fi
+  if getent group omen-status >/dev/null; then usermod -aG omen-status _deployer; fi   # agent-vault writes its control room status file
 fi
 mkdir -p "$HOME_D"
 chown _deployer:"$HOME_GROUP" "$HOME_D"

@@ -133,6 +133,31 @@ test('declining the end-time confirmation asks the length again', async () => {
   owner(['revoke', 'github']);
 });
 
+test('every vault event refreshes the control room file: counts and names, warn while a yes is waiting, never a value', async () => {
+  const fitup = await repo('fitup');
+  const out = await fs.mkdtemp(path.join(os.tmpdir(), 'vault-status-'));
+  const writer = path.join(out, 'writer.py');
+  await fs.writeFile(writer, 'import json, os, sys\nopen(os.path.join(os.environ["OMEN_STATUS_DIR"], "call.json"), "w").write(json.dumps(sys.argv[1:]))\n');
+  const extra = { AGENT_VAULT_STATUS_DIR: out, AGENT_VAULT_STATUS_WRITER: writer };
+  const call = async () => JSON.parse(await fs.readFile(path.join(out, 'call.json'), 'utf8'));
+  const arg = (a, k) => a[a.indexOf(k) + 1];
+  const id = requestId(run('agent-broker.mjs', ['vault', ...fillArgs('github', 'chat-status')], { cwd: fitup, extra }));
+  let a = await call();
+  assert.equal(arg(a, '--job'), 'agent-vault');
+  assert.equal(arg(a, '--category'), 'host');
+  assert.equal(arg(a, '--service'), 'vault');
+  assert.equal(arg(a, '--result'), 'warn');
+  assert.match(arg(a, "--summary"), new RegExp(`\\d+ waiting \\([^)]*${id} github for fitup`));
+  assert.equal(owner(['allow', id], '3\n', extra).status, 0);
+  a = await call();
+  assert.ok(!arg(a, "--summary").includes(`${id} github`));
+  assert.match(arg(a, "--summary"), /1 live \(github fitup always\)/);
+  assert.ok(a.includes('live=1'));
+  for (const v of VALUES) assert.ok(!JSON.stringify(a).includes(v), `status holds a value: ${v}`);
+  owner(['revoke', 'github'], undefined, extra);
+  assert.match(arg(await call(), '--summary'), /no live yes/);
+});
+
 test('menu choice 2 is two hours with no second question; 3 is always', async () => {
   const fitup = await repo('fitup');
   const id = requestId(agent(fillArgs('github', 'chat-menu'), { cwd: fitup }));

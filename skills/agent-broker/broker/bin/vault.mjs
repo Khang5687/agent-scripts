@@ -190,6 +190,40 @@ export async function report(now = Date.now()) {
   };
 }
 
+// ---- Control room (owner Q318) -----------------------------------------------------------------------------------
+// After every ask, allow, deny, use, result and revoke, one status file `agent-vault` (category host, service vault)
+// goes to the Omen's control room through its own writer. Names, projects and counts only; never a value. A missing
+// writer or folder means nothing is written; the vault never fails because of it. Tests point it at their own folder
+// with AGENT_VAULT_STATUS_DIR (sudo drops that variable, so the real broker always uses /srv/omen-status).
+const STATUS_WRITER = process.env.AGENT_VAULT_STATUS_WRITER || '/usr/local/lib/omen-status/write_status.py';
+const STATUS_DIR = DEV ? process.env.AGENT_VAULT_STATUS_DIR : '/srv/omen-status';
+
+export function statusLine(r) {
+  const waiting = r.waiting.length ? `${r.waiting.length} waiting (${r.waiting.map((q) => `${q.id} ${q.login} for ${q.project}`).join(', ')})` : 'nothing waiting';
+  const live = r.live.length ? `${r.live.length} live (${r.live.map((g) => `${g.login} ${g.project} ${g.kind === 'timed' ? `until ${g.until.slice(0, 16).replace('T', ' ')}Z` : g.kind}`).join(', ')})` : 'no live yes';
+  const last = r.last[0] ? `; last: ${r.last[0].login} ${r.last[0].project} ${r.last[0].ok === false ? 'failed' : r.last[0].ok ? 'ok' : 'started'}` : '';
+  return { result: r.waiting.length ? 'warn' : 'ok', summary: `${waiting}; ${live}${last}`.slice(0, 400) };
+}
+
+async function writeStatus() {
+  if (!STATUS_DIR) return;
+  try {
+    await fs.access(STATUS_WRITER);
+    const r = await report();
+    const { result, summary } = statusLine(r);
+    const { execFile } = await import('node:child_process');
+    await new Promise((resolve) => execFile('python3', [STATUS_WRITER, '--job', 'agent-vault', '--result', result, '--summary', summary,
+      '--category', 'host', '--service', 'vault', '--num', `waiting=${r.waiting.length}`, '--num', `live=${r.live.length}`],
+    { env: { PATH: '/usr/bin:/bin', OMEN_STATUS_DIR: STATUS_DIR }, timeout: 10000 }, () => resolve()));
+  } catch { /* no writer here: nothing to do */ }
+}
+
+/** Audit one vault event, then refresh the control room file. */
+async function note(event) {
+  await audit(event);
+  await writeStatus();
+}
+
 function renderReport(r, now = new Date()) {
   const lines = [];
   const w1 = Math.max(0, ...r.live.map((g) => g.login.length), ...r.waiting.map(() => 'waiting'.length)) + 2;
@@ -260,7 +294,7 @@ async function fill(cwd, args) {
   const ask = async (name, known) => {
     const existing = known ?? (await waiting(name));
     const id = existing?.id ?? await newRecord(dirs().requests, 'R', { kind: 'vault', login: name, project: scope, chat, use: USE, status: 'pending', createdAt: new Date().toISOString() });
-    if (!existing) await audit({ vault: 'ask', request: id, login: name, project: scope.name, chat });
+    if (!existing) await note({ vault: 'ask', request: id, login: name, project: scope.name, chat });
     out(existing ? `Not allowed yet. Request ${id} is already waiting for Ken.` : `Not allowed yet. Request ${id} sent to Ken.`);
     out(`Ask Ken to run:  sudo agent-vault allow ${id}`);
     return WAITING;
@@ -298,14 +332,14 @@ async function fill(cwd, args) {
       used = grant;
       useId = randomUUID().slice(0, 8);
       await appendUse({ event: 'use', use: useId, at: new Date().toISOString(), grant: grant.id, kind: grant.kind, login: item.name, project: scope.name, key: scope.key, chat });
-      await audit({ vault: 'use', grant: grant.id, kind: grant.kind, login: item.name, project: scope.name, chat });
+      await note({ vault: 'use', grant: grant.id, kind: grant.kind, login: item.name, project: scope.name, chat });
       return true;
     },
   });
   if (!used && result.denied) return ask(item.name); // the yes was spent or revoked while the page was checked
   if (used) {
     await appendUse({ event: 'result', use: useId, at: new Date().toISOString(), ok: result.ok, step: result.step });
-    await audit({ vault: 'result', grant: used.id, login: item.name, project: scope.name, chat, ok: result.ok, step: result.step });
+    await note({ vault: 'result', grant: used.id, login: item.name, project: scope.name, chat, ok: result.ok, step: result.step });
   }
   const tail = `step: ${scrub(result.step)}${result.path ? `; page ${result.path}` : ''}`;
   if (result.ok) {
@@ -379,7 +413,7 @@ async function allow(args) {
       if (a === 'n' || a === 'no') {
         await stillPending(req.id);
         await saveRequest({ ...req, status: 'denied', decidedAt: new Date().toISOString(), decidedBy: by });
-        await audit({ vault: 'deny', request: req.id, login: req.login, project: req.project.name, chat: req.chat, by });
+        await note({ vault: 'deny', request: req.id, login: req.login, project: req.project.name, chat: req.chat, by });
         out(`Said no to ${req.id}. The agent must ask again.`);
         return 0;
       }
@@ -401,7 +435,7 @@ async function allow(args) {
     for (const other of await vaultRequests()) { // waiting asks for the same login in the same project are answered too
       if (other.id !== req.id && other.status === 'pending' && same(other.login, req.login) && other.project.key === req.project.key) await saveRequest({ ...other, status: 'allowed', grant: id, decidedAt: now.toISOString(), decidedBy: by });
     }
-    await audit({ vault: 'allow', request: req.id, grant: id, login: req.login, project: req.project.name, chat: req.chat, kind, until, by });
+    await note({ vault: 'allow', request: req.id, grant: id, login: req.login, project: req.project.name, chat: req.chat, kind, until, by });
     const what = `${req.project.name} may use ${req.login}`;
     out(kind === 'once' ? `+ ${what} once.` : kind === 'always' ? `+ ${what}. No end time.` : `+ ${what} until ${fmtWhen(until, now)}.`);
     out(`# Undo: sudo agent-vault revoke ${req.login}`);
@@ -431,7 +465,7 @@ async function revoke(args) {
   for (const g of await liveGrants(now)) {
     if ((what && !same(g.login, what)) || (key && g.project.key !== key)) continue;
     await fs.writeFile(path.join(dirs().grants, `${g.id}.ended`), `${JSON.stringify({ at: new Date(now).toISOString(), by })}\n`, { flag: 'a', mode: 0o600 });
-    await audit({ vault: 'revoke', grant: g.id, login: g.login, project: g.project.name, by });
+    await note({ vault: 'revoke', grant: g.id, login: g.login, project: g.project.name, by });
     done.push(g);
   }
   if (!done.length) { out('Nothing to take back: no live yes matches.'); return 0; }
@@ -464,7 +498,7 @@ async function add(args) {
     if (!password) fail('the password is empty');
     if (totp) { try { parseKey(totp); } catch (e) { fail(`the 2FA key is not usable: ${e.message}`); } }
     const how = await withVault((v) => v.add({ name, uris: [withScheme(site)], username, password, totp, notes }));
-    await audit({ vault: 'add', login: name, how, by: /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner' });
+    await note({ vault: 'add', login: name, how, by: /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner' });
     out(`+ ${how === 'replaced' ? 'Replaced' : 'Saved'} "${name}" in the Agents space.`);
     out('# No agent may use it until you say yes.');
     return 0;
@@ -487,7 +521,7 @@ export async function denyRequest(id, by = 'owner') {
   const req = await loadRequest(id);
   if (req.status !== 'pending') fail(`request ${req.id} is ${req.status}`);
   await saveRequest({ ...req, status: 'denied', decidedAt: new Date().toISOString(), decidedBy: by });
-  await audit({ vault: 'deny', request: req.id, login: req.login, project: req.project.name, chat: req.chat, by });
+  await note({ vault: 'deny', request: req.id, login: req.login, project: req.project.name, chat: req.chat, by });
   out(`Said no to ${req.id}. The agent must ask again.`);
   return 0;
 }
