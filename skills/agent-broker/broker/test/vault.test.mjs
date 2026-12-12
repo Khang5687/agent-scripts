@@ -371,9 +371,10 @@ test('add stores site, username, password, 2FA key and visible notes; the same n
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.find((i) => i.name === 'pre').uris, ['https://pre.example.test', 'https://eu.pre.example.test']);
   assert.match(owner(['add', 'pre2', '--site', 'github.io'], '').stderr, /"github\.io" is not a site/);
 
-  const no = owner(['add', 'gitlab'], 'n\n');
+  const no = owner(['add', 'gitlab'], 'gitlab.com\nken2@example.test\nnew-Passw0rd-Zz1!\n\n\nn\n');
   assert.match(no.stdout, /"gitlab" already exists in the Agents space\. Replace it\? \[y\/N\]: Left as it was\./);
-  const yes = owner(['add', 'gitlab'], 'y\ngitlab.com\nken2@example.test\nnew-Passw0rd-Zz1!\n\n\n');
+  assert.equal(JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.find((i) => i.name === 'gitlab').username, 'ken@example.test', 'a no leaves it as it was');
+  const yes = owner(['add', 'gitlab'], 'gitlab.com\nken2@example.test\nnew-Passw0rd-Zz1!\n\n\ny\n');
   assert.match(yes.stdout, /\+ Replaced "gitlab"/);
   const after = JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.filter((i) => i.name === 'gitlab');
   assert.equal(after.length, 1);
@@ -400,6 +401,7 @@ fs.mkdirSync(dir, { recursive: true });
 const file = path.join(dir, 'state.json');
 const st = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { server: null, in: false, items: [] };
 const args = process.argv.slice(2).filter((a) => a !== '--nointeraction');
+if (fs.existsSync(path.join(dir, 'slow'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
 fs.appendFileSync(path.join(dir, 'argv.log'), JSON.stringify({ args, pw: Boolean(process.env.BW_AGENT_PW), session: Boolean(process.env.BW_SESSION) }) + '\\n');
 const save = () => fs.writeFileSync(file, JSON.stringify(st));
 const stdin = () => { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } };
@@ -427,7 +429,7 @@ else { console.error('stub: unsupported ' + cmd); process.exit(1); }
   const list = agent(['list'], { extra: bwEnv });
   assert.equal(list.status, 0, list.stderr);
   assert.match(list.stdout, /dummy-bw +dummy\.test +user yes {2}password yes {2}2FA yes\n\s+note: note for agents/);
-  const replace = owner(['add', 'dummy-bw'], `y\ndummy.test\n${secrets[1]}\n${secrets[0]}\n\n\n`, bwEnv);
+  const replace = owner(['add', 'dummy-bw'], `dummy.test\n${secrets[1]}\n${secrets[0]}\n\n\ny\n`, bwEnv);
   assert.match(replace.stdout, /Replaced "dummy-bw"/);
   assert.equal(agent(fillArgs('dummy-bw', 'bw-chat'), { cwd: fitup, extra: bwEnv }).status, 3, 'a request through the real backend path');
 
@@ -440,6 +442,18 @@ else { console.error('stub: unsupported ' + cmd); process.exit(1); }
   assert.equal(state.items[0].login.password, secrets[0], 'the item reached bw through stdin');
   assert.equal(state.items[0].organizationId, 'org1');
   assert.deepEqual(state.items[0].collectionIds, ['col1']);
+  // The vault is read while the owner types; Ctrl-C at a question (a real terminal: `script` gives one) must not
+  // leave the bw lock behind, or agents wait for it to go stale.
+  await fs.writeFile(path.join(lib.DIR.vault, 'bw', 'slow'), '');
+  const cmd = [process.execPath, path.join(BIN, 'agent-broker-admin.mjs'), 'vault', 'add', 'quitter'].map((a) => `'${a}'`).join(' ');
+  const term = spawn('script', ['-qec', cmd, '/dev/null'], { env: { ...env, ...bwEnv } });
+  let shown = '';
+  term.stdout.on('data', (d) => { shown += d; if (/Username: $/.test(shown)) term.stdin.write('\x03'); });
+  term.stdin.write('quit.test\n');
+  const status = await new Promise((r) => term.on('close', r));
+  assert.equal(status, 130, shown);
+  await assert.rejects(fs.stat(path.join(lib.DIR.vault, 'bw.lock')), 'the bw lock was freed on exit');
+  await fs.rm(path.join(lib.DIR.vault, 'bw', 'slow'));
   await fs.rm(path.join(lib.DIR.vault, 'robot.json'));
 });
 

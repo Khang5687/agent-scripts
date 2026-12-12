@@ -562,13 +562,10 @@ async function add(args) {
   const given = (opts.site ?? []).flatMap((s) => s.split(/[\s,]+/)).filter(Boolean);
   for (const site of given) if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: ${SITE_RULE}`);
   needTerminal();
-  const already = (await withVault((v) => v.items())).some((i) => same(i.name, name));
+  // Each bw call takes 1-2 s, so the vault is read while the owner types (the questions don't depend on it).
+  const check = withVault((v) => v.items()).then((items) => items.some((i) => same(i.name, name)), (e) => e);
   const p = prompter();
   try {
-    if (already) {
-      const a = (await p.ask(`"${name}" already exists in the Agents space. Replace it? [y/N]: `)).trim().toLowerCase();
-      if (a !== 'y' && a !== 'yes') { out('Left as it was.'); return 0; }
-    }
     let sites = given;
     if (sites.length) out(`Websites: ${sites.join(' ')}`);
     else sites = (await p.ask('Websites (several ok, separated by spaces; blank = an agent suggests one): ')).split(/[\s,]+/).filter(Boolean);
@@ -580,6 +577,13 @@ async function add(args) {
     for (const site of sites) if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: ${SITE_RULE}`);
     if (!password) fail('the password is empty');
     if (totp) { try { parseKey(totp); } catch (e) { fail(`the 2FA key is not usable: ${e.message}`); } }
+    const already = await check;
+    if (already instanceof Error) throw already;
+    if (already) {
+      const a = (await p.ask(`"${name}" already exists in the Agents space. Replace it? [y/N]: `)).trim().toLowerCase();
+      if (a !== 'y' && a !== 'yes') { out('Left as it was.'); return 0; }
+    }
+    out('Saving to the vault (about 10 seconds)...');
     const how = await withVault((v) => v.add({ name, uris: [...new Set(sites.map(withScheme))], username, password, totp, notes }));
     await note({ vault: 'add', login: name, how, by: /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner' });
     out(`+ ${how === 'replaced' ? 'Replaced' : 'Saved'} "${name}" in the Agents space.`);

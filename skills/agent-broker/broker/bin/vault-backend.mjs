@@ -7,6 +7,7 @@
 // No value ever goes on a command line: the robot password goes in the environment, items go to bw on stdin.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { rmdirSync } from 'node:fs';
 import path from 'node:path';
 import { DIR, ROOT, UsageError, makeScrubber, writePrivate } from './lib.mjs';
 
@@ -203,9 +204,13 @@ async function withLock(fn) {
       await new Promise((r) => setTimeout(r, 150));
     }
   }
+  // An exit mid-call (Ctrl-C at an `add` question while the vault is read) still frees the lock.
+  const drop = () => { try { rmdirSync(dir); } catch {} };
+  process.on('exit', drop);
   try {
     return await fn();
   } finally {
+    process.off('exit', drop);
     await fs.rmdir(dir).catch(() => {});
   }
 }
