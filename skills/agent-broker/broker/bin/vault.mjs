@@ -1,0 +1,496 @@
+// agent-vault: the yes rules. Agents sign in to sites with logins from Ken's Vaultwarden "Agents" space, only after
+// his sudo yes, and never see a value (the fill engine types it into the page). This module holds what is the broker's
+// own: requests, yeses ("grants"), the use trail, and the verbs. Runs as _deployer (agents through
+// `agent-broker vault ...`, the owner's verbs through `agent-broker-admin vault ...` with the owner's password).
+// Where the logins live: vault-backend.mjs. Typing them in: vault-fill.mjs. Guide: skills/agent-broker/SKILL.md
+//
+// Files (all 0600, in _deployer's private folders):
+//   queue/R<n>.json        a request waiting for a yes (the broker's own queue; kind "vault"; approve/reject/pending see it)
+//   vault/grants/G<n>.json a yes: login + project + once | until <time> | always. Beside it, markers that only ever
+//                          appear: G<n>.spent (a `once` was used: created with O_EXCL, so two callers cannot both win)
+//                          and G<n>.ended (revoked)
+//   vault/uses.jsonl       one line per use and per result: who (project, chat), which login, when, ok or failed
+//   log/broker.log         every ask, allow, use and revoke (audit)
+// Guard, not wall: agents run as the owner's user. The chat id comes from the caller and is only recorded.
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { Writable } from 'node:stream';
+import readline from 'node:readline';
+import { DIR, UsageError, audit, fail, gitRoot, makeScrubber, parseArgs, resolveProject, writePrivate } from './lib.mjs';
+import { VaultError, findItem, itemMeta, itemSecrets, withVault } from './vault-backend.mjs';
+import { fillLogin, siteEntryUsable } from './vault-fill.mjs';
+import { parseKey } from './totp.mjs';
+
+const DEV = process.env.AGENT_BROKER_DEV_ROOT;
+const USE = 'type it into the sign-in page';
+const MAX_MS = 366 * 24 * 3600 * 1000;
+const UNIT_MS = { m: 60e3, h: 3600e3, d: 86400e3, w: 7 * 86400e3 };
+
+export const WAITING = 3; // exit code: no yes yet
+
+const dirs = () => ({ requests: DIR.queue, grants: path.join(DIR.vault, 'grants'), uses: path.join(DIR.vault, 'uses.jsonl') });
+const ensure = async () => { await fs.mkdir(dirs().grants, { recursive: true, mode: 0o700 }); };
+
+// ---- Small rules -------------------------------------------------------------------------------------------------
+
+/** "30m" "3h" "7d" "1w" -> milliseconds; anything else (or longer than a year, or zero) -> null. 1w = 7 days. */
+export function parseDuration(text) {
+  const m = /^(\d{1,4})([mhdw])$/.exec(String(text ?? '').trim().toLowerCase());
+  if (!m) return null;
+  const ms = Number(m[1]) * UNIT_MS[m[2]];
+  return ms > 0 && ms <= MAX_MS ? ms : null;
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+/** "14:35" when it is today, else "Sat 2026-12-19 14:35". */
+export function fmtWhen(date, now = new Date()) {
+  const d = new Date(date);
+  return ymd(d) === ymd(now) ? hm(d) : `${DAYS[d.getDay()]} ${ymd(d)} ${hm(d)}`;
+}
+const fmtStamp = (iso) => { const d = new Date(iso); return `${ymd(d)} ${hm(d)}`; };
+
+const LOGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,62}$/;
+export const checkLogin = (name) => (LOGIN_NAME.test(name ?? '') ? name : fail(`invalid login name: ${name ?? '(missing)'}`));
+/** The chat id from the caller (PASEO_AGENT_ID, passed by the wrapper): recorded, never used for a decision. */
+export const chatId = (raw) => (/^[A-Za-z0-9._-]{1,64}$/.test(raw ?? '') ? raw : 'unknown');
+const shortChat = (c) => (c.length > 12 ? c.slice(0, 8) : c);
+const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
+/** { key, name, folder }: the registered project of the folder, else its git top level. The yes belongs to the key. */
+export async function scopeOf(cwd) {
+  try {
+    const P = await resolveProject(cwd, undefined, undefined, { registeredOnly: true });
+    return { key: `project:${P.name}`, name: P.name, folder: P.project.paths[0] ?? P.root };
+  } catch (e) {
+    if (!(e instanceof UsageError)) throw e;
+  }
+  const dir = await fs.realpath(cwd).catch(() => cwd);
+  const folder = (await gitRoot(dir)) ?? dir;
+  return { key: `folder:${folder}`, name: path.basename(folder) || folder, folder };
+}
+
+// ---- Records -----------------------------------------------------------------------------------------------------
+
+const numOf = (id) => Number(String(id).replace(/\D/g, ''));
+
+async function readRecords(dir, re) {
+  const names = (await fs.readdir(dir).catch(() => [])).filter((n) => re.test(n));
+  const out = [];
+  for (const n of names) {
+    try { out.push(JSON.parse(await fs.readFile(path.join(dir, n), 'utf8'))); } catch { /* half-written or foreign: skip */ }
+  }
+  return out.sort((a, b) => numOf(a.id) - numOf(b.id));
+}
+const exists = (file) => fs.access(file).then(() => true, () => false);
+
+/** Writes <prefix><n>.json with the next free number. A hard link makes the name appear whole and exactly once. */
+async function newRecord(dir, prefix, body) {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const re = new RegExp(`^${prefix}(\\d+)\\.json$`);
+  let n = 1 + Math.max(0, ...(await fs.readdir(dir)).map((f) => Number(re.exec(f)?.[1] ?? 0)));
+  for (;;) {
+    const id = `${prefix}${n}`;
+    const tmp = path.join(dir, `.${id}.${randomUUID().slice(0, 8)}.tmp`);
+    await fs.writeFile(tmp, `${JSON.stringify({ id, ...body }, null, 2)}\n`, { mode: 0o600 });
+    try {
+      await fs.link(tmp, path.join(dir, `${id}.json`));
+      return id;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      n++;
+    } finally {
+      await fs.unlink(tmp).catch(() => {});
+    }
+  }
+}
+
+const vaultRequests = async () => (await readRecords(dirs().requests, /^R\d+\.json$/)).filter((r) => r.kind === 'vault');
+const loadRequest = async (id) => {
+  if (!/^R\d{1,9}$/.test(id ?? '')) fail(`invalid request id: ${id ?? '(missing)'} (expected R7)`);
+  const r = JSON.parse(await fs.readFile(path.join(dirs().requests, `${id}.json`), 'utf8').catch(() => fail(`no request ${id}`)));
+  return r.kind === 'vault' ? r : fail(`${id} is not a vault request`);
+};
+const saveRequest = (r) => writePrivate(path.join(dirs().requests, `${r.id}.json`), `${JSON.stringify(r, null, 2)}\n`);
+
+async function grantState(g, now) {
+  const base = path.join(dirs().grants, g.id);
+  if (await exists(`${base}.ended`)) return 'ended';
+  if (g.kind === 'once' && (await exists(`${base}.spent`))) return 'spent';
+  if (g.until && Date.parse(g.until) <= now) return 'expired';
+  return 'live';
+}
+const allGrants = () => readRecords(dirs().grants, /^G\d+\.json$/);
+
+async function liveGrants(now) {
+  const out = [];
+  for (const g of await allGrants()) if ((await grantState(g, now)) === 'live') out.push(g);
+  return out;
+}
+
+/** A live yes for this login in this project, preferring one that is not a `once` (a once is never burned when another works). */
+async function findGrant(login, scope, now) {
+  const hits = (await liveGrants(now)).filter((g) => same(g.login, login) && g.project.key === scope.key);
+  return hits.find((g) => g.kind !== 'once') ?? hits[0] ?? null;
+}
+
+/**
+ * Uses the yes. Returns false when it is no longer there (spent by another caller, revoked, expired); the caller then
+ * types nothing. A revoke or an end time that races a use wins: both are checked before the `once` is spent and again
+ * after, so a use that began before the revoke still stops if the revoke landed while it was starting.
+ * `afterSpent` is a test seam: it runs between the spend and the second check.
+ */
+export async function consume(g, chat, now = Date.now(), afterSpent = null) {
+  const base = path.join(dirs().grants, g.id);
+  const gone = async (at) => (await exists(`${base}.ended`)) || Boolean(g.until && Date.parse(g.until) <= at);
+  if (await gone(now)) return false;
+  if (g.kind === 'once') {
+    try {
+      await fs.writeFile(`${base}.spent`, `${JSON.stringify({ at: new Date(now).toISOString(), chat })}\n`, { flag: 'wx', mode: 0o600 });
+    } catch (e) {
+      if (e.code === 'EEXIST') return false;
+      throw e;
+    }
+  }
+  await afterSpent?.();
+  return !(await gone(Math.max(now, Date.now())));
+}
+
+const appendUse = (entry) => fs.appendFile(dirs().uses, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+async function readUses() {
+  const text = await fs.readFile(dirs().uses, 'utf8').catch(() => '');
+  const out = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    try { out.push(JSON.parse(line)); } catch { /* skip */ }
+  }
+  return out;
+}
+
+// ---- Reports (no values, ever) -----------------------------------------------------------------------------------
+
+export async function report(now = Date.now()) {
+  const live = await liveGrants(now);
+  const uses = await readUses();
+  const results = new Map(uses.filter((u) => u.event === 'result').map((u) => [u.use, u]));
+  const useRows = uses.filter((u) => u.event === 'use').map((u) => ({ ...u, ok: results.get(u.use)?.ok ?? null, step: results.get(u.use)?.step ?? null }));
+  return {
+    at: new Date(now).toISOString(),
+    live: live.map((g) => {
+      const mine = useRows.filter((u) => u.grant === g.id);
+      const byChat = {};
+      for (const u of mine) byChat[u.chat] = (byChat[u.chat] ?? 0) + 1;
+      return { id: g.id, login: g.login, project: g.project.name, projectKey: g.project.key, kind: g.kind, until: g.until ?? null, allowedBy: g.allowedBy, createdAt: g.createdAt, uses: mine.length, byChat };
+    }),
+    waiting: (await vaultRequests()).filter((r) => r.status === 'pending').map((r) => ({ id: r.id, login: r.login, project: r.project.name, chat: r.chat, createdAt: r.createdAt })),
+    last: useRows.slice(-10).reverse().map((u) => ({ at: u.at, login: u.login, project: u.project, chat: u.chat, kind: u.kind, ok: u.ok, step: u.step })),
+  };
+}
+
+function renderReport(r, now = new Date()) {
+  const lines = [];
+  const w1 = Math.max(0, ...r.live.map((g) => g.login.length), ...r.waiting.map(() => 'waiting'.length)) + 2;
+  const w2 = Math.max(0, ...r.live.map((g) => g.project.length)) + 2;
+  for (const g of r.live) {
+    const when = g.kind === 'once' ? 'once' : g.kind === 'always' ? 'always' : `until ${fmtWhen(g.until, now)}`;
+    const chats = Object.entries(g.byChat).map(([c, n]) => `${shortChat(c)}${n > 1 ? ` x${n}` : ''}`);
+    lines.push(`${g.login.padEnd(w1)}${g.project.padEnd(w2)}${when}${g.kind === 'once' && !g.uses ? ', unused' : ''}`);
+    if (g.uses) lines.push(`${' '.repeat(w1)}used ${g.uses}x: ${chats.join(', ')}`);
+  }
+  for (const q of r.waiting) lines.push(`${'waiting'.padEnd(w1)}${q.id} ${q.login} for ${q.project} (chat ${shortChat(q.chat)})`);
+  if (!lines.length) lines.push('no live yes, nothing waiting');
+  if (r.last.length) {
+    lines.push('', 'last uses:');
+    for (const u of r.last) lines.push(`  ${fmtStamp(u.at)}  ${u.login}  ${u.project}  chat ${shortChat(u.chat)}  ${u.ok === null ? 'started' : u.ok ? 'ok' : `failed (${u.step ?? '?'})`}`);
+  }
+  return lines.join('\n');
+}
+
+// ---- Agent verbs: list, fill, grants -----------------------------------------------------------------------------
+
+const out = (text) => process.stdout.write(`${text}\n`);
+
+async function list() {
+  const items = await withVault((v) => v.items());
+  if (!items.length) { out('no logins in the Agents space yet (the owner adds them: agent-vault add <name>)'); return 0; }
+  const w = Math.max(...items.map((i) => i.name.length)) + 2;
+  const yn = (b) => (b ? 'yes' : 'no');
+  for (const i of items.sort((a, b) => a.name.localeCompare(b.name))) {
+    const m = itemMeta(i);
+    const scrub = makeScrubber(itemSecrets(i));
+    out(`${m.name.padEnd(w)}${(m.site.replace(/^https?:\/\//, '') || '-').padEnd(26)}user ${yn(m.user)}  password ${yn(m.password)}  2FA ${yn(m.totp)}`);
+    if (m.notes) for (const l of scrub(m.notes).split('\n')) out(`${' '.repeat(w)}note: ${l}`);
+  }
+  out(`${items.length} login${items.length === 1 ? '' : 's'} in the Agents space`);
+  return 0;
+}
+
+async function grantsVerb(args) {
+  const { opts } = parseArgs(args, { json: 'bool' });
+  const r = await report();
+  out(opts.json ? JSON.stringify(r, null, 2) : renderReport(r));
+  return 0;
+}
+
+async function fill(cwd, args) {
+  const { opts, positional } = parseArgs(args, { port: 'string', chat: 'string', timeout: 'string' });
+  if (positional.length !== 1) fail('usage: agent-vault fill <name> --port <browser debugging port>');
+  const login = checkLogin(positional[0]);
+  const port = Number(opts.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) fail('--port must be the browser\'s remote-debugging port (1-65535)');
+  const timeout = opts.timeout === undefined ? 60 : Number(opts.timeout);
+  if (!Number.isInteger(timeout) || timeout < 5 || timeout > 300) fail('--timeout must be 5 to 300 seconds');
+  const chat = chatId(opts.chat);
+  const scope = await scopeOf(cwd);
+  await ensure();
+
+  const openItem = async () => {
+    try {
+      return await withVault(async (v) => findItem(await v.items(), login));
+    } catch (e) {
+      if (!(e instanceof VaultError)) throw e;
+      out(`failed: vault: ${e.message}`);
+      return null;
+    }
+  };
+  const waiting = async (name) => (await vaultRequests()).find((r) => r.status === 'pending' && same(r.login, name) && r.project.key === scope.key && r.chat === chat);
+  const ask = async (name, known) => {
+    const existing = known ?? (await waiting(name));
+    const id = existing?.id ?? await newRecord(dirs().requests, 'R', { kind: 'vault', login: name, project: scope, chat, use: USE, status: 'pending', createdAt: new Date().toISOString() });
+    if (!existing) await audit({ vault: 'ask', request: id, login: name, project: scope.name, chat });
+    out(existing ? `Not allowed yet. Request ${id} is already waiting for Ken.` : `Not allowed yet. Request ${id} sent to Ken.`);
+    out(`Ask Ken to run:  sudo agent-vault allow ${id}`);
+    return WAITING;
+  };
+
+  // No live yes: the vault (bw) stays closed. A request already waiting is only repeated. Only a new request opens
+  // the vault, once, to check that the name is a login in the Agents space.
+  let grant = await findGrant(login, scope, Date.now());
+  if (!grant) {
+    const known = await waiting(login);
+    if (known) return ask(known.login, known);
+    const found = await openItem();
+    if (!found) return 1;
+    return ask(found.name);
+  }
+
+  const item = await openItem();
+  if (!item) return 1;
+  if (!item.uris.length) {
+    out(`failed: "${item.name}" has no website saved, so no page can match it (the owner: agent-vault add ${item.name})`);
+    return 1;
+  }
+  const scrub = makeScrubber(itemSecrets(item));
+
+  let used = null;
+  let useId = null;
+  const result = await fillLogin(port, { username: item.username, password: item.password, totp: item.totp, uris: item.uris }, {
+    timeoutMs: timeout * 1000,
+    settleMs: DEV && process.env.AGENT_VAULT_DEV_SETTLE_MS ? Number(process.env.AGENT_VAULT_DEV_SETTLE_MS) : 12000,
+    scrub,
+    // Spent only after the page is known to be the right site, and before the first character is typed.
+    authorize: async () => {
+      grant = (await findGrant(item.name, scope, Date.now())) ?? grant;
+      if (!(await consume(grant, chat))) return false;
+      used = grant;
+      useId = randomUUID().slice(0, 8);
+      await appendUse({ event: 'use', use: useId, at: new Date().toISOString(), grant: grant.id, kind: grant.kind, login: item.name, project: scope.name, key: scope.key, chat });
+      await audit({ vault: 'use', grant: grant.id, kind: grant.kind, login: item.name, project: scope.name, chat });
+      return true;
+    },
+  });
+  if (!used && result.denied) return ask(item.name); // the yes was spent or revoked while the page was checked
+  if (used) {
+    await appendUse({ event: 'result', use: useId, at: new Date().toISOString(), ok: result.ok, step: result.step });
+    await audit({ vault: 'result', grant: used.id, login: item.name, project: scope.name, chat, ok: result.ok, step: result.step });
+  }
+  const tail = `step: ${scrub(result.step)}${result.path ? `; page ${result.path}` : ''}`;
+  if (result.ok) {
+    out(`ok: typed into the sign-in page (${tail})`);
+    return 0;
+  }
+  out(`failed: ${scrub(result.reason ?? 'sign-in did not finish')} (${tail})`);
+  return 1;
+}
+
+export async function agentVerb(cwd, [verb, ...args]) {
+  switch (verb) {
+    case 'list': return list();
+    case 'fill': return fill(cwd, args);
+    case 'grants': return grantsVerb(args);
+    default: return fail(`unknown vault verb: ${verb ?? '(none)'}. Agents use: list, fill <name> --port <cdp port>, grants`);
+  }
+}
+
+// ---- The owner's verbs: allow, revoke, add (run with sudo; a person at a terminal) --------------------------------
+
+/** One prompter for a whole run: a terminal (hidden answers: no echo) or piped lines (tests). */
+function prompter() {
+  const tty = Boolean(process.stdin.isTTY);
+  let muted = false;
+  const sink = new Writable({ write(chunk, _enc, cb) { if (!muted) process.stdout.write(chunk); cb(); } });
+  const rl = readline.createInterface({ input: process.stdin, output: sink, terminal: tty });
+  rl.on('SIGINT', () => { process.stdout.write('\n'); process.exit(130); });
+  const lines = rl[Symbol.asyncIterator]();
+  return {
+    async ask(text, hidden = false) {
+      process.stdout.write(text);
+      muted = hidden;
+      const { value, done } = await lines.next();
+      muted = false;
+      if (tty && hidden) process.stdout.write('\n');
+      if (done) fail('input ended before the question was answered');
+      return value;
+    },
+    close: () => rl.close(),
+  };
+}
+
+/** A sudo-only verb is for a person: stdin must be a terminal (tests pass the dev root). */
+function needTerminal() {
+  if (process.stdin.isTTY) return;
+  if (DEV && process.env.AGENT_VAULT_FORCE_TTY !== '1') return;
+  fail('this is the owner\'s command: run it yourself in a terminal (sudo agent-vault ...)');
+}
+
+/** Re-reads the request: stops when it is no longer waiting (answered by another terminal, approve or reject). */
+async function stillPending(id) {
+  const now = await loadRequest(id);
+  if (now.status !== 'pending') fail(`request ${id} was already answered (${now.status}); nothing changed`);
+}
+
+async function allow(args) {
+  const { opts, positional } = parseArgs(args, { by: 'string' });
+  if (positional.length !== 1) fail('usage: sudo agent-vault allow R<n>   (the length is asked, never typed on the command line)');
+  needTerminal();
+  const req = await loadRequest(positional[0]);
+  if (req.status !== 'pending') fail(`request ${req.id} is ${req.status}`);
+  const by = /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner';
+  out(`Request ${req.id}\n  Login    ${req.login}\n  Project  ${req.project.name}\n  Folder   ${req.project.folder}\n  Chat     ${shortChat(req.chat)}\n  Use      ${req.use}`);
+  const p = prompter();
+  try {
+    let kind;
+    let until = null;
+    for (;;) {
+      const a = (await p.ask('? 1 once  2 two hours  3 always  n no, or a length like 30m 3h 7d 1w: ')).trim().toLowerCase();
+      if (a === 'n' || a === 'no') {
+        await stillPending(req.id);
+        await saveRequest({ ...req, status: 'denied', decidedAt: new Date().toISOString(), decidedBy: by });
+        await audit({ vault: 'deny', request: req.id, login: req.login, project: req.project.name, chat: req.chat, by });
+        out(`Said no to ${req.id}. The agent must ask again.`);
+        return 0;
+      }
+      if (a === '1' || a === 'once') { kind = 'once'; break; }
+      if (a === '3' || a === 'always') { kind = 'always'; break; }
+      if (a === '2') { kind = 'timed'; until = new Date(Date.now() + 2 * 3600e3).toISOString(); break; } // the menu's own choice: no second confirm
+      const ms = parseDuration(a);
+      if (ms === null) { out('Not understood. Type 1, 2, 3, n, or a length: a number and m, h, d or w (30m, 3h, 7d, 1w; at most a year).'); continue; }
+      const end = new Date(Date.now() + ms);
+      out(`  Ends  ${DAYS[end.getDay()]} ${ymd(end)} ${hm(end)}`);
+      const ok = (await p.ask('? Save this? [Y/n]: ')).trim().toLowerCase();
+      if (ok === '' || ok === 'y' || ok === 'yes') { kind = 'timed'; until = end.toISOString(); break; }
+    }
+    await stillPending(req.id); // the answer took a while: another terminal may have answered or rejected it meanwhile
+    await ensure();
+    const now = new Date();
+    const id = await newRecord(dirs().grants, 'G', { login: req.login, project: req.project, kind, ...(until && { until }), createdAt: now.toISOString(), allowedBy: by, request: req.id });
+    await saveRequest({ ...req, status: 'allowed', grant: id, decidedAt: now.toISOString(), decidedBy: by });
+    for (const other of await vaultRequests()) { // waiting asks for the same login in the same project are answered too
+      if (other.id !== req.id && other.status === 'pending' && same(other.login, req.login) && other.project.key === req.project.key) await saveRequest({ ...other, status: 'allowed', grant: id, decidedAt: now.toISOString(), decidedBy: by });
+    }
+    await audit({ vault: 'allow', request: req.id, grant: id, login: req.login, project: req.project.name, chat: req.chat, kind, until, by });
+    const what = `${req.project.name} may use ${req.login}`;
+    out(kind === 'once' ? `+ ${what} once.` : kind === 'always' ? `+ ${what}. No end time.` : `+ ${what} until ${fmtWhen(until, now)}.`);
+    out(`# Undo: sudo agent-vault revoke ${req.login}`);
+    return 0;
+  } finally {
+    p.close();
+  }
+}
+
+async function revoke(args) {
+  const { opts, positional } = parseArgs(args, { project: 'string', by: 'string' });
+  if (positional.length !== 1) fail('usage: sudo agent-vault revoke <name>|all [--project <folder>]');
+  const what = positional[0] === 'all' ? null : checkLogin(positional[0]);
+  const by = /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner';
+  let key = null;
+  if (opts.project !== undefined) {
+    const st = await fs.stat(opts.project).catch(() => null);
+    if (st?.isDirectory()) key = (await scopeOf(opts.project)).key;
+    else {
+      const all = await allGrants();
+      key = all.find((g) => g.project.name === opts.project || g.project.key === opts.project)?.project.key ?? `project:${opts.project}`;
+    }
+  }
+  const now = Date.now();
+  await ensure();
+  const done = [];
+  for (const g of await liveGrants(now)) {
+    if ((what && !same(g.login, what)) || (key && g.project.key !== key)) continue;
+    await fs.writeFile(path.join(dirs().grants, `${g.id}.ended`), `${JSON.stringify({ at: new Date(now).toISOString(), by })}\n`, { flag: 'a', mode: 0o600 });
+    await audit({ vault: 'revoke', grant: g.id, login: g.login, project: g.project.name, by });
+    done.push(g);
+  }
+  if (!done.length) { out('Nothing to take back: no live yes matches.'); return 0; }
+  for (const g of done) out(`+ Taken back: ${g.login} for ${g.project.name}. It must ask again.`);
+  return 0;
+}
+
+const withScheme = (s) => (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
+
+async function add(args) {
+  const { opts, positional } = parseArgs(args, { by: 'string' });
+  if (positional.length !== 1) fail('usage: agent-vault add <name>');
+  const name = checkLogin(positional[0]);
+  needTerminal();
+  const already = (await withVault((v) => v.items())).some((i) => same(i.name, name));
+  const p = prompter();
+  try {
+    if (already) {
+      const a = (await p.ask(`"${name}" already exists in the Agents space. Replace it? [y/N]: `)).trim().toLowerCase();
+      if (a !== 'y' && a !== 'yes') { out('Left as it was.'); return 0; }
+    }
+    const site = (await p.ask('Website: ')).trim();
+    const username = (await p.ask('Username: ')).trim();
+    const password = await p.ask('Password (hidden): ', true);
+    const totp = (await p.ask('2FA key (hidden, blank = none): ', true)).trim();
+    out('Notes are NOT secret: every agent reads them with `agent-vault list`. Instructions only (e.g. "use the staging account"), never a password.');
+    const notes = (await p.ask('Notes (visible, blank = none): ')).trim();
+    if (!site) fail('the website is empty');
+    if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: use the full name of the one site (app.example.com), not a bare top-level name, and not a name shared by many owners (vercel.app, github.io, netlify.app, pages.dev, herokuapp.com, co.uk ...)`);
+    if (!password) fail('the password is empty');
+    if (totp) { try { parseKey(totp); } catch (e) { fail(`the 2FA key is not usable: ${e.message}`); } }
+    const how = await withVault((v) => v.add({ name, uris: [withScheme(site)], username, password, totp, notes }));
+    await audit({ vault: 'add', login: name, how, by: /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner' });
+    out(`+ ${how === 'replaced' ? 'Replaced' : 'Saved'} "${name}" in the Agents space.`);
+    out('# No agent may use it until you say yes.');
+    return 0;
+  } finally {
+    p.close();
+  }
+}
+
+export async function adminVerb([verb, ...args]) {
+  switch (verb) {
+    case 'allow': return allow(args);
+    case 'revoke': return revoke(args);
+    case 'add': return add(args);
+    default: return fail(`unknown vault verb: ${verb ?? '(none)'}. The owner uses: allow R<n>, revoke <name>|all [--project <folder>], add <name>`);
+  }
+}
+
+/** Used by approve / reject in agent-broker-admin, so a vault request is one of the broker's own queue items. */
+export async function denyRequest(id, by = 'owner') {
+  const req = await loadRequest(id);
+  if (req.status !== 'pending') fail(`request ${req.id} is ${req.status}`);
+  await saveRequest({ ...req, status: 'denied', decidedAt: new Date().toISOString(), decidedBy: by });
+  await audit({ vault: 'deny', request: req.id, login: req.login, project: req.project.name, chat: req.chat, by });
+  out(`Said no to ${req.id}. The agent must ask again.`);
+  return 0;
+}
+export const allowRequest = allow;
+export const isVaultRequest = (req) => req?.kind === 'vault';
+export { vaultRequests };

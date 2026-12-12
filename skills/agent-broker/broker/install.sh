@@ -3,7 +3,8 @@
 # terminal (it needs your password):  sudo ./install.sh
 # Creates the hidden _deployer user (home /Users/_deployer on a Mac, /home/_deployer on Linux; only it can read it),
 # installs the broker with its own Node in /opt/agent-broker (root-owned, agents cannot change it), the commands
-# agent-broker and agent-broker-admin in /usr/local/bin, and the sudo rule /etc/sudoers.d/agent-broker.
+# agent-broker, agent-broker-admin and agent-vault (logins for agents, with the pinned Bitwarden CLI) in /usr/local/bin,
+# and the sudo rule /etc/sudoers.d/agent-broker. agent-vault needs no sudo rule of its own; its one-time setup is vault/setup.sh.
 # Also the cloud CLIs (netlify, vercel, supabase, apify) and their guard (macOS sandbox; on Linux bwrap, see apparmor/bwrap).
 # Linux: _deployer joins the owner's group (to read the project folders) and the docker group (Docker Compose).
 # Safe to run again after editing the files here: it updates the installed copy. Guide: ../SKILL.md
@@ -69,7 +70,7 @@ cp "$SRC/package.json" "$ROOT/package.json"
 rm -f "$ROOT"/bin/*
 cp "$SRC"/bin/*.mjs "$SRC/bin/supabase-ca.pem" "$ROOT/bin/"
 
-echo "3/7 CLIs (netlify, vercel, supabase, apify) in $ROOT/node_modules"
+echo "3/7 CLIs (netlify, vercel, supabase, apify, and bw for agent-vault) in $ROOT/node_modules"
 [ "$OS" = mac ] && NPM_HOME=/var/root || NPM_HOME=/root
 (cd "$ROOT" && PATH="$ROOT/node/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$NPM_HOME" npm install --omit=dev --no-fund --no-audit --loglevel=error)
 rm -rf "$ROOT/apparmor"
@@ -80,12 +81,13 @@ if [ "$OS" = linux ]; then
 fi
 chown -R root:"$ROOT_GROUP" "$ROOT"
 chmod -R go-w "$ROOT"
-chmod 755 "$ROOT/bin/agent-broker.mjs" "$ROOT/bin/agent-broker-admin.mjs"
+chmod 755 "$ROOT/bin/agent-broker.mjs" "$ROOT/bin/agent-broker-admin.mjs" "$ROOT/bin/vault-setup.mjs"
 
 echo "4/7 commands in /usr/local/bin"
 mkdir -p /usr/local/bin
 install -m 755 -o root -g "$ROOT_GROUP" "$SRC/wrappers/agent-broker" /usr/local/bin/agent-broker
 install -m 755 -o root -g "$ROOT_GROUP" "$SRC/wrappers/agent-broker-admin" /usr/local/bin/agent-broker-admin
+install -m 755 -o root -g "$ROOT_GROUP" "$SRC/wrappers/agent-vault" /usr/local/bin/agent-vault
 
 rm -rf "$ROOT/guard"
 echo "5/7 CLI guard: netlify / supabase / apify / vercel point account commands to agent-broker"
@@ -140,7 +142,10 @@ if [ "$OS" = mac ]; then
   launchctl bootout system/local.agent-broker.sync >/dev/null 2>&1 || true
   launchctl bootstrap system "$PLIST" || echo "  note: could not load $PLIST; load it with: sudo launchctl bootstrap system $PLIST" >&2
 fi
-echo "Installed. Check as yourself:  agent-broker help"
+echo "Installed. Check as yourself:  agent-broker help   and   agent-vault help"
+if [ ! -f "$HOME_D/vault/robot.json" ]; then
+  echo "agent-vault is not set up yet (once): sudo bash $SRC/vault/setup.sh   (try it first with --dry-run)"
+fi
 if [ "$OS" = linux ]; then
   echo "Linux: the cloud CLIs run in a bwrap sandbox, which Ubuntu allows only with one AppArmor file. Install it yourself, once:"
   echo "  sudo install -m 644 $ROOT/apparmor/bwrap /etc/apparmor.d/bwrap && sudo apparmor_parser -r /etc/apparmor.d/bwrap"

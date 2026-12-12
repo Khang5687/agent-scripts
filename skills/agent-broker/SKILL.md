@@ -52,6 +52,38 @@ agent-broker <service> <action> [options]
 - **`agent-broker-admin`** is the owner's: it makes a Touch ID prompt on their screen (Linux: a password prompt). Run it
   only when asked.
 
+## Logins (agent-vault)
+
+To sign in to a website (Linux homelab; needs the owner's one-time setup, see "Owner: Linux commands" step 8), use
+`agent-vault`. The owner keeps logins in the Vaultwarden space "Agents". **You never see a value**: no password, no
+username, no 2FA code is ever printed, logged or returned. The tool types them into the sign-in page of YOUR browser.
+
+```sh
+agent-vault list                      # names, site, notes, which parts exist (user / password / 2FA yes or no)
+agent-vault fill <name> --port 9222   # types the login into the open sign-in page; port = your browser's debugging port
+agent-vault grants                    # what the owner has allowed, what waits, last uses
+```
+
+- **Read the notes in `list`**: the owner writes how to use a login there ("staging project only"). Notes are visible to
+  agents on purpose, so they never hold secrets.
+- **Browser**: open the sign-in page yourself (a Chrome with `--remote-debugging-port=<port>`), then `fill`. The page
+  must be https and on the login's own site (or a subdomain); any other page is refused with nothing typed. Keep the
+  page open until `fill` answers. It prints only `ok: ...` or `failed: <step and reason>`.
+- **Exit 3 = "not allowed yet"**: no yes covers this login for this project. It made a request `R<n>` and printed
+  `sudo agent-vault allow R<n>`. Post that exact line to the owner as a numbered command (`C1: ...`, in a bash block),
+  then wait; run the same `fill` again after he says it is done. Do not loop on it. Asking again while the request is
+  waiting only repeats the same line.
+- **A yes** is per login and per project (the git folder, or the registered broker project), for all chats of that
+  project: `once`, `always`, or a length. A `once` is spent as soon as the page is accepted, even if sign-in then fails.
+- **Failures name the step** (`captcha`, `SMS code`, `phone approval`, no 2FA key, wrong password, wrong site). A person
+  must finish captchas, SMS and phone approvals. A wrong password is tried at most twice and the fields are cleared.
+- Never try to read a login another way (the Bitwarden app, `bw`, the vault files, the browser's saved passwords, the
+  page's fields after `fill`). `agent-vault add`, `allow`, `revoke` are the owner's.
+- **A guard, not a wall.** The site check stops accidents: a page on the wrong site, a redirect, a typo, a value in
+  output. It does not stop an agent that tries on purpose: an agent that owns the browser's debug port can run a fake
+  debug port on a made-up page and read what is typed, or read the field itself. Never try. The owner's yes, the use
+  trail (`agent-vault grants`) and the rule above are what hold.
+
 ## New project
 
 "Not inside a registered project" means a new project. Ask the user which stack (`agent-broker stacks`); if a stack
@@ -197,6 +229,18 @@ Each `agent-broker-admin` call asks your password.
       `agent-broker-admin sync-push --all` resends everything. The receiver holds the stack as `followsMac`: changes
       there are refused. `unshare-stack` stops future copies; the receiver keeps what it has until
       `agent-broker-admin remove-stack <stack> --stop-following` runs on it.
+8. Logins for agents (agent-vault). Run step 1 again first (it adds `agent-vault` and the pinned `bw`), then once:
+   `sudo bash ~/git/agent-scripts/skills/agent-broker/broker/vault/setup.sh` (add `--dry-run` to see the plan, it touches
+   nothing). It asks for the Vaultwarden address (`https://host:port`) and your email; or give them as
+   `sudo AGENT_VAULT_SERVER=... AGENT_VAULT_OWNER_EMAIL=... bash .../setup.sh`; neither is kept in the repo. It turns Vaultwarden sign-ups on for at most one minute (Vaultwarden restarts twice, a few seconds each),
+   makes the robot account (its random master password is kept only by `_deployer`, `/home/_deployer/vault/robot.json`,
+   mode 0600), makes the organization "Agents", invites you as Owner and confirms you. Sign-ups go back off on every
+   way out. It writes a fresh `/tmp/agent-vault-setup.log` (mode 0600, yours afterwards) and refuses to start if that
+   file already exists: read it, `sudo rm /tmp/agent-vault-setup.log`, run again. Then you should see "Agents" in your Bitwarden app. Daily use,
+   in your own terminal, each asking your password: `sudo agent-vault add <name>` (Website, Username, Password and
+   2FA key typed hidden; Notes are visible to agents), `sudo agent-vault allow R<n>` (shows the request, then asks
+   `1 once  2 two hours  3 always  n no`, or a length like `30m 3h 7d 1w`), `sudo agent-vault revoke <name>|all [--project <folder>]`.
+   `agent-vault grants` shows who may use what.
 
 ## Known gaps
 

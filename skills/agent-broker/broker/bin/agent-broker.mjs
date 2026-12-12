@@ -16,6 +16,7 @@ import {
   stackFromAgentsMd, syncProject,
 } from './lib.mjs';
 import { deliver, describeDelivery, healthNotes } from './sync.mjs';
+import { agentVerb } from './vault.mjs';
 import { COMPOSE_COMMAND_NAMES, COMPOSE_COMMANDS, COMPOSE_ENV, commandProblems, configProblems, fileEntryProblem, fileListProblems, needsCheck, takesStdin } from './compose-guard.mjs';
 
 const HELP = `agent-broker <service> <action> [options]      run inside the project's folder: the folder picks the project
@@ -28,6 +29,9 @@ const HELP = `agent-broker <service> <action> [options]      run inside the proj
                              user can join a unit's cgroup, so a caller that does is not told apart)
   agent-broker key <group> <KEY>   for a program's key line (OMP apiKey "!..."): prints that one value to the
                              program the group's program grant names; refused for anything else
+  agent-broker vault list | fill <name> --port <cdp> | grants     logins from the owner's Agents vault, typed into a
+                             sign-in page for you after the owner's yes; no value is ever shown (normally run as
+                             \`agent-vault ...\`, see the skill's "Logins" section)
   agent-broker health        can the broker serve every key its groups promise? one line, no values; exit 0 = healthy
   agent-broker sync-retry    try the token copies still waiting for the other machine (what the timer runs); no arguments:
                              it can only send what is already queued, to the one pinned target
@@ -555,6 +559,10 @@ async function stacksList() {
 async function result(id) {
   checkId(id, 'request id');
   const req = JSON.parse(await fs.readFile(path.join(DIR.queue, `${id}.json`), 'utf8').catch(() => fail(`no request ${id}`)));
+  if (req.kind === 'vault') { // a login request: its state only (what happens is typed into a page, there is no output)
+    process.stdout.write(`${JSON.stringify({ id, status: req.status, login: req.login, project: req.project?.name }, null, 2)}\n`);
+    return 0;
+  }
   const values = await allSecretValues();
   process.stdout.write(`${makeScrubber(values)(JSON.stringify({ id, status: req.status, project: req.project, sql: req.sql, output: req.output }, null, 2))}\n`);
   return 0;
@@ -1006,6 +1014,7 @@ async function main(argv) {
   if (service === 'run') return runGroup(action);
   if (service === 'key') return keyValue(action, args[0]);
   if (service === 'health') return health();
+  if (service === 'vault') return agentVerb(cwd, [action, ...args].filter((a) => a !== undefined));
   if (service === 'sync-retry') {
     for (const line of describeDelivery(await deliver())) console.log(line);
     return 0;

@@ -1,0 +1,44 @@
+#!/bin/bash
+# agent-vault: agents sign in to sites with logins from the owner's "Agents" vault, and never see a value.
+#   agents:  agent-vault list | fill <name> --port <browser debugging port> | grants
+#   owner:   sudo agent-vault allow R<n> | revoke <name>|all [--project <folder>] | add <name>
+# Agent verbs go through the agent broker (no password: the sudo rule of agent-broker, or the no-new-privileges shim
+# when one is first in PATH); the owner's verbs go through agent-broker-admin (the owner's password every time).
+# The caller's chat (PASEO_AGENT_ID) and, for the owner's verbs, the user name are passed as arguments, because sudo
+# resets the environment; they are only recorded, never used for a decision. Guide: skills/agent-broker/SKILL.md
+set -euo pipefail
+if command -v agent-broker >/dev/null 2>&1; then BROKER=(agent-broker); else BROKER=(/usr/local/bin/agent-broker); fi
+ADMIN=(/usr/bin/sudo -u _deployer /opt/agent-broker/bin/agent-broker-admin.mjs)
+# Tests only: stand-ins for the two calls, honoured only together with the dev root (as in the other wrappers).
+if [ -n "${AGENT_BROKER_DEV_ROOT:-}" ]; then
+  [ -z "${AGENT_BROKER_DEV_BROKER:-}" ] || BROKER=("$AGENT_BROKER_DEV_BROKER")
+  [ -z "${AGENT_BROKER_DEV_ADMIN:-}" ] || ADMIN=("$AGENT_BROKER_DEV_ADMIN")
+fi
+
+usage() {
+  cat >&2 <<'EOF'
+agent-vault: logins for agents; no value is ever shown
+  agent-vault list                       the logins in the Agents space: name, site, notes, which parts exist
+  agent-vault fill <name> --port <cdp>   type the login into the sign-in page open in the browser on that debugging
+                                         port. Without the owner's yes it makes a request and exits 3.
+  agent-vault grants                     live yeses, waiting requests, last uses   (--json for the control room)
+  sudo agent-vault allow R<n>            owner: read a request, say once / always / a length (30m 3h 7d 1w)
+  sudo agent-vault revoke <name>|all [--project <folder>]    owner: take yeses back now
+  agent-vault add <name>                 owner: add or replace a login (hidden typing; asks the owner's password)
+EOF
+}
+
+case "${1:-}" in
+  list | grants) exec "${BROKER[@]}" vault "$@" ;;
+  fill)
+    chat=()
+    [[ ${PASEO_AGENT_ID:-} =~ ^[A-Za-z0-9._-]{1,64}$ ]] && chat=(--chat "$PASEO_AGENT_ID")
+    exec "${BROKER[@]}" vault "$@" ${chat[@]+"${chat[@]}"}
+    ;;
+  allow | revoke | add)
+    by=${SUDO_USER:-$(id -un)}
+    exec "${ADMIN[@]}" vault "$@" --by "$by"
+    ;;
+  "" | help | -h | --help) usage; [ -n "${1:-}" ] ;;
+  *) echo "agent-vault: unknown verb: $1" >&2; usage; exit 2 ;;
+esac

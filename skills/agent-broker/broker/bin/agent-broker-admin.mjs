@@ -16,6 +16,7 @@ import {
   saveProject, saveSecrets, saveStack, saveStackSecrets, saveSyncState, validateGrants, writePrivate,
 } from './lib.mjs';
 import * as sync from './sync.mjs';
+import { adminVerb, allowRequest, denyRequest, isVaultRequest, vaultRequests } from './vault.mjs';
 
 const HELP = `agent-broker-admin <command>   (asks for your password every time; Touch ID on a Mac)
 
@@ -58,7 +59,9 @@ On a Mac usually run by the wizard: ~/git/agent-scripts/skills/agent-broker/scri
   sync-setup --to HOST --host-key 'TYPE KEY' [--host-key ...] [--user NAME] [--port N] [--new-key]
                                   this machine's key pair, the pinned host key and the target for the copy (opens no connection)
   sync-push [--all]               try the waiting copies now (--all: queue every key of every shared stack again first)
-  pending | approve <id> | reject <id>               Supabase admin queries waiting for you
+  pending | approve <id> | reject <id>               Supabase admin queries and login requests (R7) waiting for you
+  vault allow R<n> | revoke <name>|all [--project F] | add <name>
+                                  agent-vault: the owner's verbs (run them as \`sudo agent-vault ...\`, see the skill)
   log [lines]                     recent broker calls`;
 
 const readStdin = async () => {
@@ -431,6 +434,7 @@ async function queueItem(qid) {
 
 async function approve(qid) {
   const { file, req } = await queueItem(qid);
+  if (isVaultRequest(req)) return allowRequest([qid]);
   if (req.status !== 'pending') fail(`request ${qid} is ${req.status}`);
   const p = await loadProject(req.project);
   const secrets = await projectSecrets(req.project, p);
@@ -452,6 +456,7 @@ async function approve(qid) {
 
 async function reject(qid) {
   const { file, req } = await queueItem(qid);
+  if (isVaultRequest(req)) return denyRequest(qid);
   await fs.writeFile(file, JSON.stringify({ ...req, status: 'rejected' }, null, 2), { mode: 0o600 });
   console.log(`rejected ${qid}`);
   return 0;
@@ -461,9 +466,14 @@ async function pending() {
   let n = 0;
   for (const f of (await fs.readdir(DIR.queue)).filter((x) => x.endsWith('.json')).sort()) {
     const req = JSON.parse(await fs.readFile(path.join(DIR.queue, f), 'utf8'));
-    if (req.status !== 'pending') continue;
+    if (req.kind === 'vault' || req.status !== 'pending') continue;
     n++;
     console.log(`${req.id}  ${req.project}  ${req.created_at}\n  ${req.sql.replace(/\s+/g, ' ').slice(0, 200)}`);
+  }
+  for (const req of await vaultRequests()) {
+    if (req.status !== 'pending') continue;
+    n++;
+    console.log(`${req.id}  ${req.project.name}  ${req.createdAt}\n  login ${req.login}, chat ${req.chat}: sudo agent-vault allow ${req.id}`);
   }
   if (!n) console.log('nothing waiting');
   return 0;
@@ -822,6 +832,7 @@ async function main([cmd, ...args]) {
       if (flags.some((f) => f !== '--stop-following')) fail(`unknown option ${flags.find((f) => f !== '--stop-following')}`);
       return remove('stack', args[0], flags.length > 0);
     }
+    case 'vault': return adminVerb(args);
     case 'pending': return pending();
     case 'approve': return approve(args[0]);
     case 'reject': return reject(args[0]);
