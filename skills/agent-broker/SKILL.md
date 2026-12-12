@@ -1,6 +1,6 @@
 ---
 name: agent-broker
-description: "Use for Netlify, Vercel, Supabase or Apify work (deploys, logs, SQL, migrations, actors), API tokens or .env secrets, Docker Compose secrets on a Linux homelab, or adding a project/account."
+description: "Use for Netlify, Vercel, Supabase or Apify work (deploys, logs, SQL, migrations, actors), API tokens or .env secrets, Docker Compose secrets on a Linux homelab, adding a project/account, or signing in to a website with one of Ken's logins (agent-vault: the vault types it, the agent never sees it)."
 ---
 
 # Agent broker
@@ -244,6 +244,13 @@ Each `agent-broker-admin` call asks your password.
 
 ## Known gaps
 
+- **OMP sets "no new privileges" (Omen, seen 2026-12-10, omp 19.4.9):** every program OMP's bash/eval tools start has
+  `NoNewPrivs: 1` (its seccomp file-change tracking), so `sudo -u _deployer` fails ("broker broken (sudo: The "no new
+  privileges" flag is set...)"). Fix: agent-home `bin/agent-broker`, linked as `~/.local/bin/agent-broker` (ahead of
+  `/usr/local/bin` in PATH): with the flag set it runs the real broker through `systemd-run --user --pipe --wait`
+  (the user manager has no flag), same folder, stdin/stdout, exit code and `AGENT_BROKER_*` variables; without it, a
+  plain exec. Check: `/bin/grep NoNewPrivs /proc/self/status` (1 in an agent), then `agent-broker health` in a
+  registered folder prints `ok`. Off: `rm ~/.local/bin/agent-broker`.
 - **Folder rule = accident prevention**, not a wall: an agent can `cd` into another project's folder.
 - **Touch ID for sudo** is on (Mac): an unexpected sudo prompt is an agent asking; deny it.
 - **GitHub secrets** (`apify-analytics`, `FitUp`): a pushed script could print a secret in an Actions log. Fix: a
