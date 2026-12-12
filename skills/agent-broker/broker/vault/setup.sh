@@ -189,7 +189,7 @@ else
   signups_on
   timeout --foreground "${AGENT_VAULT_ROBOT_TIMEOUT_S:-45}" "${HELPER[@]}" make-robot --server "$SERVER" --email "$ROBOT_EMAIL" || die "making the robot account failed (sign-ups are being turned off)"
   signups_off || die "sign-ups could not be confirmed off"
-  [ -z "$WATCHDOG" ] || { kill -9 "$WATCHDOG" 2>/dev/null || true; WATCHDOG=""; }
+  [ -z "$WATCHDOG" ] || { kill -9 "$WATCHDOG" 2>/dev/null; wait "$WATCHDOG" 2>/dev/null || true; WATCHDOG=""; }   # wait: no "Killed" line
   ST=$(state)
   [ "$(field "$ST" robot)" = works ] || die "the robot cannot sign in with the new account (state: $ST)"
   say "  ok"
