@@ -379,6 +379,17 @@ function prompter() {
       if (done) fail('input ended before the question was answered');
       return value;
     },
+    /** Several visible lines; an empty line or the end of the input ends them. */
+    async askLines(text) {
+      process.stdout.write(text);
+      const got = [];
+      for (;;) {
+        const { value, done } = await lines.next();
+        if (done || value.trim() === '') return got.join('\n');
+        got.push(value.trimEnd());
+        if (tty) process.stdout.write('  ');
+      }
+    },
     close: () => rl.close(),
   };
 }
@@ -492,7 +503,7 @@ async function add(args) {
     const password = await p.ask('Password (hidden): ', true);
     const totp = (await p.ask('2FA key (hidden, blank = none): ', true)).trim();
     out('Notes are NOT secret: every agent reads them with `agent-vault list`. Instructions only (e.g. "use the staging account"), never a password.');
-    const notes = (await p.ask('Notes (visible, blank = none): ')).trim();
+    const notes = (await p.askLines('Notes (visible; several lines ok; an empty line ends them): ')).trim();
     if (!site) fail('the website is empty');
     if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: use the full name of the one site (app.example.com), not a bare top-level name, and not a name shared by many owners (vercel.app, github.io, netlify.app, pages.dev, herokuapp.com, co.uk ...)`);
     if (!password) fail('the password is empty');

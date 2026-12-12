@@ -238,7 +238,7 @@ Each `agent-broker-admin` call asks your password.
    way out. It writes a fresh `/tmp/agent-vault-setup.log` (mode 0600, yours afterwards) and refuses to start if that
    file already exists: read it, `sudo rm /tmp/agent-vault-setup.log`, run again. Then you should see "Agents" in your Bitwarden app. Daily use,
    in your own terminal, each asking your password: `sudo agent-vault add <name>` (Website, Username, Password and
-   2FA key typed hidden; Notes are visible to agents), `sudo agent-vault allow R<n>` (shows the request, then asks
+   2FA key typed hidden; Notes are visible to agents, several lines ok, an empty line ends them), `sudo agent-vault allow R<n>` (shows the request, then asks
    `1 once  2 two hours  3 always  n no`, or a length like `30m 3h 7d 1w`), `sudo agent-vault revoke <name>|all [--project <folder>]`.
    `agent-vault grants` shows who may use what.
 
