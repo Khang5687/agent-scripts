@@ -43,7 +43,9 @@ export const DIR = {
 };
 
 /** Account tokens live in the stack; a project value of the same name overrides it (e.g. a project-scoped token). */
-export const ACCOUNT_KEYS = ['NETLIFY_AUTH_TOKEN', 'SUPABASE_ACCESS_TOKEN', 'APIFY_TOKEN', 'VERCEL_TOKEN'];
+// CLOUDFLARE_API_TOKEN: stored per stack for account MCP servers (mcp-catalog.json `cloudflare-api`); no broker
+// action uses it yet.
+export const ACCOUNT_KEYS = ['NETLIFY_AUTH_TOKEN', 'SUPABASE_ACCESS_TOKEN', 'APIFY_TOKEN', 'VERCEL_TOKEN', 'CLOUDFLARE_API_TOKEN'];
 export const SERVICES = ['netlify', 'vercel', 'supabase', 'apify'];
 export const CA_FILE = path.join(path.dirname(new URL(import.meta.url).pathname), 'supabase-ca.pem');
 const TOOL_PATH = DEV

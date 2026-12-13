@@ -187,7 +187,7 @@ Each `agent-broker-admin` call asks your password.
    `agent-broker-admin set <name> KEY`), and `chmod 640 .env`.
    A stack with cloud tokens (the wizard is macOS-only): `agent-broker-admin apply --stack <name> --new-stack </dev/null`,
    then `agent-broker-admin set-stack <name> SUPABASE_ACCESS_TOKEN` (or `NETLIFY_AUTH_TOKEN`, `VERCEL_TOKEN`,
-   `APIFY_TOKEN`; typed hidden).
+   `APIFY_TOKEN`, `CLOUDFLARE_API_TOKEN` for account MCP servers; typed hidden).
 4. Key files into a group: `agent-broker-admin import-files <group> KEY=<file> ...` (one password; the files stay, delete
    them once the service works). Add the grant with `apply --group <group> --grant-file <unit>:<file>=KEY` (or
    `--grant-env`, `--grant-root`, `--grant-root-write`, `--grant-omp`).
