@@ -4,10 +4,12 @@
 # your folders). Guide: agent-scripts/skills/agent-broker/SKILL.md
 BROKER=(/usr/bin/sudo -n -u _deployer /opt/agent-broker/bin/agent-broker.mjs)
 WRITE=(/opt/agent-broker/node/bin/node /opt/agent-broker/bin/write-block.mjs)
+MCP=(/opt/agent-broker/node/bin/node /opt/agent-broker/bin/mcp.mjs)
 # Tests only: stand-ins for the sudo call and the /run/user root, honoured only together with the dev root.
 RUN_ROOT=/run/user/$(id -u)
 if [ -n "${AGENT_BROKER_DEV_ROOT:-}" ]; then
   [ -z "${AGENT_BROKER_DEV_BROKER:-}" ] || BROKER=("$AGENT_BROKER_DEV_BROKER")
+  [ -z "${AGENT_BROKER_DEV_MCP:-}" ] || MCP=("$AGENT_BROKER_DEV_MCP")
   [ -z "${AGENT_BROKER_DEV_RUN_ROOT:-}" ] || RUN_ROOT=$AGENT_BROKER_DEV_RUN_ROOT
 fi
 
@@ -107,6 +109,7 @@ case "${1:-}" in
   run) run_group "$@" ;;
   health) health_run "$@" ;;
   key) exec "${BROKER[@]}" "$@" ;; # a program's key line: stdout is the value only, the broker's exit code is the caller's
+  mcp) exec "${MCP[@]}" "${@:2}" ;; # writes the project's .mcp.json as YOU (the broker user cannot write in your folders)
   init)
     "${BROKER[@]}" "$@" || exit $?
     for a in "$@"; do case "$a" in --list | --no-agents-md) exit 0 ;; esac; done

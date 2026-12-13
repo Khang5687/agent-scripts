@@ -71,7 +71,7 @@ cp -R "$NODE_DIR/lib/node_modules/npm" "$ROOT/node/lib/node_modules/npm"
 ln -sf ../lib/node_modules/npm/bin/npm-cli.js "$ROOT/node/bin/npm"
 cp "$SRC/package.json" "$ROOT/package.json"
 rm -f "$ROOT"/bin/*
-cp "$SRC"/bin/*.mjs "$SRC/bin/supabase-ca.pem" "$ROOT/bin/"
+cp "$SRC"/bin/*.mjs "$SRC/bin/supabase-ca.pem" "$SRC/bin/mcp-catalog.json" "$ROOT/bin/"
 
 echo "3/7 CLIs (netlify, vercel, supabase, apify, and bw for agent-vault) in $ROOT/node_modules"
 [ "$OS" = mac ] && NPM_HOME=/var/root || NPM_HOME=/root

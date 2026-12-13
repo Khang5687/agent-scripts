@@ -1684,3 +1684,104 @@ test('project copy on Linux leaves a file out when the opened file\'s real path 
   assert.equal(await fs.readFile(path.join(dest, 'a.txt'), 'utf8'), 'plain');
   await fs.rm(src, { recursive: true, force: true });
 });
+
+// ---- mcp: one catalog, each project folder turns servers on in its root .mcp.json -------------------------------------
+
+const gitFolder = async (...parts) => {
+  const d = await folder(...parts);
+  await fs.mkdir(path.join(d, '.git'), { recursive: true });
+  return d;
+};
+const readMcp = async (d) => JSON.parse(await fs.readFile(path.join(d, '.mcp.json'), 'utf8'));
+const REA = { type: 'stdio', command: 'npx', args: ['-y', 'rea-agents@6.8.0', 'mcp'] };
+const HAND = { type: 'http', url: 'https://mcp.cloudflare.com/mcp' };
+
+test('mcp list: every catalog server with on/off for this git top level, from a subfolder too; no registered project needed', async () => {
+  const d = await gitFolder('mcp-list');
+  await fs.mkdir(path.join(d, 'sub/deeper'), { recursive: true });
+  const off = ok(broker(['mcp', 'list'], path.join(d, 'sub/deeper'))).stdout;
+  assert.ok(off.startsWith(`MCP servers for ${d} (.mcp.json does not exist yet):`), off);
+  assert.match(off, /^ {2}rea +off +REA:/m);
+  assert.match(off, /^ {2}cloudflare-api +off .*\[needs an account \(CLOUDFLARE_API_TOKEN\); not built yet, add refuses it\]/m);
+  ok(broker(['mcp', 'add', 'rea'], d));
+  assert.match(ok(broker(['mcp', 'list'], path.join(d, 'sub'))).stdout, /^ {2}rea +on +REA:/m);
+});
+
+test('mcp add writes a missing .mcp.json with the catalog entry; adding again changes nothing', async () => {
+  const d = await gitFolder('mcp-add-missing');
+  const r = ok(broker(['mcp', 'add', 'rea'], d));
+  assert.match(r.stdout, /^rea is on: wrote it into .*\/\.mcp\.json/);
+  assert.deepEqual(await readMcp(d), { mcpServers: { rea: REA } });
+  const before = await fs.readFile(path.join(d, '.mcp.json'), 'utf8');
+  assert.match(ok(broker(['mcp', 'add', 'rea'], d)).stdout, /already on/);
+  assert.equal(await fs.readFile(path.join(d, '.mcp.json'), 'utf8'), before);
+});
+
+test('mcp add keeps a hand-written entry and other keys; rm removes only the broker entry and keeps the file', async () => {
+  const d = await gitFolder('mcp-foreign');
+  await fs.writeFile(path.join(d, '.mcp.json'), JSON.stringify({ note: 'mine', mcpServers: { 'cloudflare-api': HAND, other: { command: 'x' } } }, null, 2));
+  ok(broker(['mcp', 'add', 'rea'], d));
+  assert.deepEqual(await readMcp(d), { note: 'mine', mcpServers: { 'cloudflare-api': HAND, other: { command: 'x' }, rea: REA } });
+  const r = ok(broker(['mcp', 'rm', 'rea'], d));
+  assert.match(r.stdout, /^rea is off: removed it from /);
+  assert.deepEqual(await readMcp(d), { note: 'mine', mcpServers: { 'cloudflare-api': HAND, other: { command: 'x' } } });
+  assert.match(ok(broker(['mcp', 'rm', 'rea'], d)).stdout, /not in .*nothing to remove/);
+  // The hand-written cloudflare-api shows as on (it equals the catalog entry here), and rm of a name nobody wrote touches nothing.
+  assert.match(ok(broker(['mcp', 'list'], d)).stdout, /^ {2}cloudflare-api +on /m);
+});
+
+test('mcp rm removes the file when nothing else is in it, and keeps it when another key or entry remains', async () => {
+  const d = await gitFolder('mcp-rm-file');
+  ok(broker(['mcp', 'add', 'rea'], d));
+  assert.match(ok(broker(['mcp', 'rm', 'rea'], d)).stdout, /and .*\.mcp\.json too/);
+  assert.equal(await fs.lstat(path.join(d, '.mcp.json')).catch(() => null), null);
+  const k = await gitFolder('mcp-rm-keep');
+  await fs.writeFile(path.join(k, '.mcp.json'), JSON.stringify({ inputs: [], mcpServers: { rea: REA } }));
+  ok(broker(['mcp', 'rm', 'rea'], k));
+  assert.deepEqual(await readMcp(k), { inputs: [], mcpServers: {} });
+});
+
+test('mcp add refuses an account server, a different existing entry, an unknown name, a bad file and a folder outside git', async () => {
+  const d = await gitFolder('mcp-refuse');
+  const acct = broker(['mcp', 'add', 'cloudflare-api'], d);
+  assert.equal(acct.status, 2);
+  assert.match(acct.stderr, /cloudflare-api needs an account \(CLOUDFLARE_API_TOKEN\)\. Account servers need the owner's yes and are not built yet; nothing was changed/);
+  assert.equal(await fs.lstat(path.join(d, '.mcp.json')).catch(() => null), null);
+
+  const mine = { type: 'stdio', command: 'my-rea' };
+  await fs.writeFile(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: { rea: mine } }));
+  const clash = broker(['mcp', 'add', 'rea'], d);
+  assert.equal(clash.status, 2);
+  assert.match(clash.stderr, /already has a different "rea" entry/);
+  assert.deepEqual(await readMcp(d), { mcpServers: { rea: mine } });
+  assert.match(ok(broker(['mcp', 'list'], d)).stdout, /^ {2}rea +on\* /m);
+
+  const unknown = broker(['mcp', 'add', 'nope'], d);
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /unknown MCP server: nope \(catalog: rea, cloudflare-api\)/);
+
+  const bad = await gitFolder('mcp-badjson');
+  await fs.writeFile(path.join(bad, '.mcp.json'), '{ not json');
+  const r = broker(['mcp', 'add', 'rea'], bad);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /is not valid JSON/);
+  assert.equal(await fs.readFile(path.join(bad, '.mcp.json'), 'utf8'), '{ not json');
+
+  const outside = await folder('mcp-no-git'); // dev lives in the temp dir, not inside a git repository
+  const out = broker(['mcp', 'add', 'rea'], outside);
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /is not inside a git repository/);
+});
+
+test('the wrapper runs mcp as the caller (no sudo), passing the rest of the arguments', async () => {
+  const wrapper = path.resolve(import.meta.dirname, '../wrappers/agent-broker');
+  const d = await gitFolder('mcp-wrapper');
+  const stand = path.join(dev, 'mcp-stand-in.sh');
+  await fs.writeFile(stand, `#!/bin/bash\nexec '${process.execPath}' '${path.join(BIN, 'mcp.mjs')}' "$@"\n`, { mode: 0o755 });
+  const r = spawnSync('bash', [wrapper, 'mcp', 'add', 'rea'], {
+    cwd: d, encoding: 'utf8',
+    env: { ...env, AGENT_BROKER_DEV_BROKER: '/bin/false', AGENT_BROKER_DEV_MCP: stand },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(await readMcp(d), { mcpServers: { rea: REA } });
+});

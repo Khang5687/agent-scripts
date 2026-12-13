@@ -16,6 +16,7 @@ import {
   stackFromAgentsMd, syncProject,
 } from './lib.mjs';
 import { deliver, describeDelivery, healthNotes } from './sync.mjs';
+import { mcp } from './mcp.mjs';
 import { agentVerb } from './vault.mjs';
 import { COMPOSE_COMMAND_NAMES, COMPOSE_COMMANDS, COMPOSE_ENV, commandProblems, configProblems, fileEntryProblem, fileListProblems, needsCheck, takesStdin } from './compose-guard.mjs';
 
@@ -32,6 +33,9 @@ const HELP = `agent-broker <service> <action> [options]      run inside the proj
   agent-broker vault list | fill <name> --port <cdp> | site <name> <website> | grants     logins from the owner's Agents vault, typed into a
                              sign-in page for you after the owner's yes; no value is ever shown (normally run as
                              \`agent-vault ...\`, see the skill's "Logins" section)
+  agent-broker mcp list | add <name> | rm <name>   MCP servers for this project folder (the git top level): one catalog, each
+                             project turns on only what it needs; \`add\` writes the entry into the project's .mcp.json (OMP and
+                             Claude Code read it), \`rm\` removes it. Free servers only; account servers are listed, not built yet
   agent-broker health        can the broker serve every key its groups promise? one line, no values; exit 0 = healthy
   agent-broker sync-retry    try the token copies still waiting for the other machine (what the timer runs); no arguments:
                              it can only send what is already queued, to the one pinned target
@@ -1004,6 +1008,8 @@ async function health() {
 
 async function main(argv) {
   const cwd = process.cwd(); // the caller's folder (sudo keeps it): it decides the project
+  // mcp writes the caller's own folder and needs nothing of the broker's home: no mkdirs, no chdir (installed, the wrapper runs mcp.mjs as the caller)
+  if (argv[0] === 'mcp') { for (const line of await mcp(cwd, argv.slice(1))) console.log(line); return 0; }
   await mkdirs();
   process.chdir(DIR.tmp);
   const [service, action, ...args] = argv;

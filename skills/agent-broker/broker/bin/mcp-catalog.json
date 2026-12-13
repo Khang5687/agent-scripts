@@ -1,0 +1,21 @@
+{
+  "servers": {
+    "rea": {
+      "purpose": "REA: reverse-engineering tools for apps, APKs, binaries and web bundles (version pinned; same command as `rea setup` registers)",
+      "account": "none",
+      "config": {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "rea-agents@6.8.0", "mcp"]
+      }
+    },
+    "cloudflare-api": {
+      "purpose": "Cloudflare API (DNS, Workers, Pages, R2 ...) through Cloudflare's hosted MCP server",
+      "account": "CLOUDFLARE_API_TOKEN",
+      "config": {
+        "type": "http",
+        "url": "https://mcp.cloudflare.com/mcp"
+      }
+    }
+  }
+}

@@ -52,6 +52,17 @@ agent-broker <service> <action> [options]
 - **`agent-broker-admin`** is the owner's: it makes a Touch ID prompt on their screen (Linux: a password prompt). Run it
   only when asked.
 
+## MCP servers
+
+`agent-broker mcp list | add <name> | rm <name>`: one catalog of MCP servers (`broker/bin/mcp-catalog.json`); each project turns on only what it needs.
+Run it in the project folder (the git top level of the folder you are in; the folder need not be a registered broker project).
+
+- `mcp list`: every catalog server, and `on` / `off` for this folder (`on*`: the entry in the file differs from the catalog, so the broker leaves it alone).
+- `mcp add <name>`: writes the server into the project's root `.mcp.json` (`{"mcpServers": {...}}`; OMP and Claude Code both read it; OMP starts the server on first use, Claude Code asks once to approve the file). Free servers (`account: none`, today `rea`) you turn on yourself when the task needs them. Entries you or the owner wrote by hand stay untouched; `add` never overwrites a different entry of the same name.
+- `mcp rm <name>`: removes that one entry. The file goes too only when nothing else is in it.
+- Account servers (today `cloudflare-api`, needs `CLOUDFLARE_API_TOKEN`) are listed, and `add` refuses them: they need the owner's yes and are not built yet.
+- It runs as you, not as the broker user (it only writes your project file and needs no stored value). Codex (`.codex/config.toml`) is not covered.
+
 ## Logins (agent-vault)
 
 Signing in to a website with one of Ken's logins is the **agent-vault** skill (`agent-vault list | fill | site | grants`).
