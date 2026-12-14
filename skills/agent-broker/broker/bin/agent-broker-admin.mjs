@@ -16,6 +16,7 @@ import {
   saveProject, saveSecrets, saveStack, saveStackSecrets, saveSyncState, validateGrants, writePrivate,
 } from './lib.mjs';
 import * as sync from './sync.mjs';
+import { allowMcp, revokeMcp } from './mcp-account.mjs';
 import { adminVerb, allowRequest, denyRequest, isVaultRequest, vaultRequests } from './vault.mjs';
 
 const HELP = `agent-broker-admin <command>   (asks for your password every time; Touch ID on a Mac)
@@ -62,6 +63,11 @@ On a Mac usually run by the wizard: ~/git/agent-scripts/skills/agent-broker/scri
   pending | approve <id> | reject <id>               Supabase admin queries and login requests (R7) waiting for you
   vault allow R<n> | revoke <name>|all [--project F] | add <name> [--site W]... [--for F]
                                   agent-vault: the owner's verbs (run them as \`sudo agent-vault ...\`, see the skill)
+  mcp-allow <server> --for <project folder>        agent MCP servers that need an account (cloudflare-api): the owner's yes for one
+                                  project. Asks for the account token first when the project's stack has none (hidden), then
+                                  how long (2 two hours, 3 always, or a length like 30m 3h 7d 1w); one password, run as
+                                  \`sudo agent-broker-admin mcp-allow ...\`. Saving the token here is the yes. Never "once".
+  mcp-revoke <server>|all [--for <project folder>]  take those yeses back now (the header command refuses at the next connect)
   log [lines]                     recent broker calls`;
 
 const readStdin = async () => {
@@ -833,6 +839,8 @@ async function main([cmd, ...args]) {
       return remove('stack', args[0], flags.length > 0);
     }
     case 'vault': return adminVerb(args);
+    case 'mcp-allow': return allowMcp(args, { assertLocalStack, storeToken: (stack, key, value) => setValues('stack', stack, [[key, value]]) });
+    case 'mcp-revoke': return revokeMcp(args);
     case 'pending': return pending();
     case 'approve': return approve(args[0]);
     case 'reject': return reject(args[0]);

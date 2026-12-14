@@ -1702,7 +1702,7 @@ test('mcp list: every catalog server with on/off for this git top level, from a 
   const off = ok(broker(['mcp', 'list'], path.join(d, 'sub/deeper'))).stdout;
   assert.ok(off.startsWith(`MCP servers for ${d} (.mcp.json does not exist yet):`), off);
   assert.match(off, /^ {2}rea +off +REA:/m);
-  assert.match(off, /^ {2}cloudflare-api +off .*\[needs an account \(CLOUDFLARE_API_TOKEN\); not built yet, add refuses it\]/m);
+  assert.match(off, /^ {2}cloudflare-api +off .*\[needs an account \(CLOUDFLARE_API_TOKEN\); this folder is not a registered broker project\]/m);
   ok(broker(['mcp', 'add', 'rea'], d));
   assert.match(ok(broker(['mcp', 'list'], path.join(d, 'sub'))).stdout, /^ {2}rea +on +REA:/m);
 });
@@ -1726,8 +1726,8 @@ test('mcp add keeps a hand-written entry and other keys; rm removes only the bro
   assert.match(r.stdout, /^rea is off: removed it from /);
   assert.deepEqual(await readMcp(d), { note: 'mine', mcpServers: { 'cloudflare-api': HAND, other: { command: 'x' } } });
   assert.match(ok(broker(['mcp', 'rm', 'rea'], d)).stdout, /not in .*nothing to remove/);
-  // The hand-written cloudflare-api shows as on (it equals the catalog entry here), and rm of a name nobody wrote touches nothing.
-  assert.match(ok(broker(['mcp', 'list'], d)).stdout, /^ {2}cloudflare-api +on /m);
+  // The hand-written cloudflare-api (no header command) shows as on*: it is not what the broker would write.
+  assert.match(ok(broker(['mcp', 'list'], d)).stdout, /^ {2}cloudflare-api +on\* /m);
 });
 
 test('mcp rm removes the file when nothing else is in it, and keeps it when another key or entry remains', async () => {
@@ -1741,11 +1741,12 @@ test('mcp rm removes the file when nothing else is in it, and keeps it when anot
   assert.deepEqual(await readMcp(k), { inputs: [], mcpServers: {} });
 });
 
-test('mcp add refuses an account server, a different existing entry, an unknown name, a bad file and a folder outside git', async () => {
+test('mcp add refuses an account server in an unregistered folder, a different existing entry, an unknown name, a bad file and a folder outside git', async () => {
   const d = await gitFolder('mcp-refuse');
   const acct = broker(['mcp', 'add', 'cloudflare-api'], d);
-  assert.equal(acct.status, 2);
-  assert.match(acct.stderr, /cloudflare-api needs an account \(CLOUDFLARE_API_TOKEN\)\. Account servers need the owner's yes and are not built yet; nothing was changed/);
+  assert.equal(acct.status, 3);
+  assert.match(acct.stdout, /cloudflare-api needs an account \(CLOUDFLARE_API_TOKEN\), and .* is not a registered broker project.*Nothing was changed\./);
+  assert.match(acct.stdout, /agent-broker init --stack <stack>/);
   assert.equal(await fs.lstat(path.join(d, '.mcp.json')).catch(() => null), null);
 
   const mine = { type: 'stdio', command: 'my-rea' };
@@ -1784,4 +1785,262 @@ test('the wrapper runs mcp as the caller (no sudo), passing the rest of the argu
   });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(await readMcp(d), { mcpServers: { rea: REA } });
+});
+
+// ---- mcp: account servers (cloudflare-api): the owner's yes, then a header command that serves the token --------------
+
+const CF = 'cf-token-ABCDEF0123456789-zyx'; // fake Cloudflare API token
+const CF_ENTRY = {
+  type: 'http',
+  url: 'https://mcp.cloudflare.com/mcp',
+  headers: { Authorization: '!/usr/local/bin/agent-broker mcp-header cloudflare-api' },
+  headersHelper: '/usr/local/bin/agent-broker mcp-header cloudflare-api --json',
+};
+const mcpAllow = (args, input) => spawnSync(process.execPath, [path.join(BIN, 'agent-broker-admin.mjs'), 'mcp-allow', ...args], { env, input, encoding: 'utf8' }); // the dev root lets piped lines stand in for a terminal
+const mcpRevoke = (args) => spawnSync(process.execPath, [path.join(BIN, 'agent-broker-admin.mjs'), 'mcp-revoke', ...args], { env, encoding: 'utf8' });
+const grantsOf = async () => {
+  const dir = path.join(dev, 'home/mcp/grants');
+  return Promise.all((await fs.readdir(dir).catch(() => [])).filter((n) => n.endsWith('.json')).sort().map(async (n) => JSON.parse(await fs.readFile(path.join(dir, n), 'utf8'))));
+};
+/** A git folder registered as project <name> on stack <stack> (the stack is made on first use, with no token in it). */
+async function mcpProject(name, stack = 'mcpstack') {
+  const d = await gitFolder(name);
+  const first = await lib.loadStack(stack).then(() => false, () => true);
+  ok(admin(['apply', '--stack', stack, ...(first ? ['--new-stack'] : []), '--project', name, '--new-project', '--path', d]));
+  return d;
+}
+/** The group the header command checks the caller against (what `omp-move` makes): the granted program is /opt/demo-omp/. */
+const ompGroup = () => admin(['apply', '--group', 'omp', '--new-group', '--grant-omp', 'OMP_PLACEHOLDER_KEY', '--omp-exe', '/opt/demo-omp/']); // already there on a second call: refused, harmless
+/** `agent-broker mcp-header` as OMP would run it: caller inside the omp grant's cgroup with the granted program above it. */
+async function mcpHeaderRun(cwd, args, { chain = [['demo-omp', PROGRAM]], cgroup } = {}) {
+  const proc = await fakeProc(chain);
+  const file = path.join(proc, 'cgroup');
+  await fs.writeFile(file, cgroup ?? cgroupOf('paseo.service'));
+  const r = spawnSync(process.execPath, [path.join(BIN, 'agent-broker.mjs'), 'mcp-header', ...args], {
+    cwd, encoding: 'utf8', timeout: 20000,
+    env: { ...env, SUDO_UID: '1000', AGENT_BROKER_DEV_CGROUP_FILE: file, AGENT_BROKER_DEV_PROC: proc, AGENT_BROKER_DEV_PID: '900' },
+  });
+  await fs.rm(proc, { recursive: true, force: true });
+  return r;
+}
+
+test('mcp add of an account server without a yes: nothing changes, exit 3, and the one command for Ken is printed', async () => {
+  const d = await mcpProject('mcp-noyes');
+  const r = broker(['mcp', 'add', 'cloudflare-api'], d);
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stdout, /cloudflare-api needs Ken's yes for project mcp-noyes \(no yes yet\)\. Nothing was changed\./);
+  assert.match(r.stdout, /Stack mcpstack has no CLOUDFLARE_API_TOKEN token yet: the same command asks for it first/);
+  assert.ok(r.stdout.includes(`Ask Ken to run:  sudo agent-broker-admin mcp-allow cloudflare-api --for ${d}\n`), r.stdout);
+  assert.equal(await fs.lstat(path.join(d, '.mcp.json')).catch(() => null), null);
+  assert.deepEqual(await grantsOf(), []);
+  // The agent can read the state in the list, without any value.
+  assert.match(ok(broker(['mcp', 'list'], d)).stdout, /^ {2}cloudflare-api +off .*\[account CLOUDFLARE_API_TOKEN: no token yet in stack mcpstack; the owner's yes: no yes yet\]/m);
+  // An existing hand-written file is left byte for byte.
+  await fs.writeFile(path.join(d, '.mcp.json'), '{"mcpServers":{"mine":{"command":"x"}}}\n');
+  assert.equal(broker(['mcp', 'add', 'cloudflare-api'], d).status, 3);
+  assert.equal(await fs.readFile(path.join(d, '.mcp.json'), 'utf8'), '{"mcpServers":{"mine":{"command":"x"}}}\n');
+});
+
+test('mcp-allow: token and length in one run (never "once"); the token reaches the stack only; add then writes an entry with no token in it', async () => {
+  const d = await mcpProject('mcp-allowed');
+  const a = mcpAllow(['cloudflare-api', '--for', d, '--by', 'ken'], `${CF}\n1\n2\n`);
+  assert.equal(a.status, 0, a.stderr);
+  assert.ok(a.stdout.includes(`  Project  mcp-allowed  (${d})`), a.stdout);
+  assert.match(a.stdout, /Value for CLOUDFLARE_API_TOKEN \(hidden/);
+  assert.match(a.stdout, /\? 2 two hours {2}3 always {2}n no, or a length like 30m 3h 7d 1w: /);
+  assert.ok(!a.stdout.includes('1 once'), 'the menu must not offer once');
+  assert.match(a.stdout, /Not understood\. Type 2, 3, n, or a length/); // the typed "1" is refused, not taken as once
+  assert.match(a.stdout, /\+ Saved CLOUDFLARE_API_TOKEN\. mcp-allowed may use cloudflare-api until /);
+  assert.ok(a.stdout.includes(`# Undo: sudo agent-broker-admin mcp-revoke cloudflare-api --for ${d}`), a.stdout);
+  assert.ok(!a.stdout.includes(CF) && !a.stderr.includes(CF));
+  assert.equal((await lib.loadStackSecrets('mcpstack')).CLOUDFLARE_API_TOKEN, CF);
+  const [g] = await grantsOf();
+  assert.deepEqual([g.id, g.server, g.project.key, g.project.folder, g.kind, g.allowedBy, g.via], ['M1', 'cloudflare-api', 'project:mcp-allowed', d, 'timed', 'ken', 'token']);
+  assert.ok(Date.parse(g.until) > Date.now() + 100 * 60e3 && Date.parse(g.until) < Date.now() + 130 * 60e3, g.until);
+
+  const add = ok(broker(['mcp', 'add', 'cloudflare-api'], d));
+  assert.match(add.stdout, /^cloudflare-api is on: wrote it into /);
+  assert.deepEqual(await readMcp(d), { mcpServers: { 'cloudflare-api': CF_ENTRY } });
+  assert.match(ok(broker(['mcp', 'add', 'cloudflare-api'], d)).stdout, /already on/);
+  assert.match(ok(broker(['mcp', 'list'], d)).stdout, /^ {2}cloudflare-api +on +.*\[account CLOUDFLARE_API_TOKEN: token stored in stack mcpstack; the owner's yes: until /m);
+
+  // No token anywhere an agent or a log can see it: the entry, the grant, the audit log, every printed line.
+  const seen = [add.stdout, add.stderr, await fs.readFile(path.join(d, '.mcp.json'), 'utf8'), JSON.stringify(g), await fs.readFile(path.join(dev, 'home/log/broker.log'), 'utf8')];
+  for (const s of seen) assert.ok(!s.includes(CF), 'token leaked');
+  assert.match(seen[4], /"mcp":"allow","server":"cloudflare-api","grant":"M1","project":"mcp-allowed"/);
+
+  // Stored token + "always": no token question, no end time.
+  const e = await mcpProject('mcp-always');
+  const b = mcpAllow(['cloudflare-api', '--for', e], '3\n');
+  assert.equal(b.status, 0, b.stderr);
+  assert.ok(!b.stdout.includes('Value for'));
+  assert.match(b.stdout, /\+ mcp-always may use cloudflare-api\. No end time\./);
+  assert.equal((await grantsOf()).at(-1).kind, 'always');
+  // "n" is a no: no yes written, the agent still waits.
+  const f = await mcpProject('mcp-no');
+  assert.equal(mcpAllow(['cloudflare-api', '--for', f], 'n\n').status, 0);
+  assert.equal((await grantsOf()).filter((x) => x.project.name === 'mcp-no').length, 0);
+  assert.equal(broker(['mcp', 'add', 'cloudflare-api'], f).status, 3);
+  assert.equal(await fs.lstat(path.join(f, '.mcp.json')).catch(() => null), null);
+});
+
+test('mcp-allow refuses what it cannot answer for: an unregistered folder, a free server, an empty token, a missing folder', async () => {
+  const lone = await gitFolder('mcp-allow-lone');
+  const r = mcpAllow(['cloudflare-api', '--for', lone], '3\n');
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /is not inside a registered project\. An account server needs the project's account stack/);
+  const d = await mcpProject('mcp-allow-edge', 'mcpempty');
+  assert.match(mcpAllow(['rea', '--for', d], '3\n').stderr, /rea needs no account/);
+  assert.match(mcpAllow(['nope', '--for', d], '3\n').stderr, /unknown MCP server: nope/);
+  assert.match(mcpAllow(['cloudflare-api'], '3\n').stderr, /usage: sudo agent-broker-admin mcp-allow/);
+  assert.match(mcpAllow(['cloudflare-api', '--for', path.join(d, 'nope')], '3\n').stderr, /not a folder on this machine/);
+  const empty = mcpAllow(['cloudflare-api', '--for', d], '\n3\n');
+  assert.equal(empty.status, 2);
+  assert.match(empty.stderr, /the CLOUDFLARE_API_TOKEN value is empty; nothing was changed/);
+  assert.deepEqual((await grantsOf()).filter((x) => x.project.name === 'mcp-allow-edge'), []);
+  // Run by a program, not at a terminal (AGENT_VAULT_FORCE_TTY=1 makes the dev root check like the real host): refused before anything is asked.
+  const piped = spawnSync(process.execPath, [path.join(BIN, 'agent-broker-admin.mjs'), 'mcp-allow', 'cloudflare-api', '--for', d], { env: { ...env, AGENT_VAULT_FORCE_TTY: '1' }, input: '', encoding: 'utf8' });
+  assert.equal(piped.status, 2);
+  assert.match(piped.stderr, /run it yourself in a terminal \(sudo agent-broker-admin mcp-allow/);
+});
+
+test('mcp-header: the token goes only to the guarded caller, only while the project has a live yes; every refusal prints no token', async () => {
+  ompGroup();
+  const d = await mcpProject('mcp-header');
+  const other = await mcpProject('mcp-header-other');
+  assert.equal(mcpAllow(['cloudflare-api', '--for', d], `${CF}\n3\n`).status, 0);
+
+  // OMP form: "Bearer <token>" and nothing else on stdout; Claude Code form: one JSON object.
+  const plain = await mcpHeaderRun(d, ['cloudflare-api']);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(plain.stdout, `Bearer ${CF}\n`);
+  assert.equal(plain.stderr, '');
+  const json = await mcpHeaderRun(d, ['cloudflare-api', '--json']);
+  assert.equal(json.status, 0, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout), { Authorization: `Bearer ${CF}` });
+  // A subfolder of the project is still that project.
+  await fs.mkdir(path.join(d, 'src'), { recursive: true });
+  assert.equal((await mcpHeaderRun(path.join(d, 'src'), ['cloudflare-api'])).stdout, `Bearer ${CF}\n`);
+
+  const refusals = [
+    ['no granted program above the caller', await mcpHeaderRun(d, ['cloudflare-api'], { chain: [['bash', '/bin/bash'], ['systemd', '/usr/lib/systemd/systemd']] }), /no process above the caller was started from \/opt\/demo-omp\//],
+    ['another cgroup', await mcpHeaderRun(d, ['cloudflare-api'], { cgroup: cgroupOf('demo.service') }), /the caller is .*demo\.service/],
+    ['a project with no yes', await mcpHeaderRun(other, ['cloudflare-api']), /no live yes for cloudflare-api in project mcp-header-other/],
+    ['a folder that is no registered project', await mcpHeaderRun(await gitFolder('mcp-header-lone'), ['cloudflare-api']), /is not inside a registered project/],
+    ['a server that needs no account', await mcpHeaderRun(d, ['rea']), /rea needs no account/],
+    ['no server named', await mcpHeaderRun(d, []), /unknown MCP server: \(missing\)/],
+    ['an extra argument', await mcpHeaderRun(d, ['cloudflare-api', 'x']), /unexpected arguments: x/],
+  ];
+  for (const [what, r, msg] of refusals) {
+    assert.equal(r.status, 2, what);
+    assert.equal(r.stdout, '', what);
+    assert.match(r.stderr, msg, what);
+    assert.ok(!r.stderr.includes(CF), what);
+  }
+
+  const log = await fs.readFile(path.join(dev, 'home/log/broker.log'), 'utf8');
+  assert.match(log, /"mcpHeader":"cloudflare-api","project":"mcp-header","result":"ok","chain":\[\{"pid":899,"name":"demo-omp"\}/);
+  assert.match(log, /"mcpHeader":"cloudflare-api","project":"mcp-header-other","result":"no-yes"/);
+  assert.match(log, /"mcpHeader":"cloudflare-api","project":null,"result":"no-project"/);
+  assert.match(log, /"mcpHeader":"cloudflare-api","project":null,"result":"no-program"/);
+  assert.ok(!log.includes(CF) && !log.includes('Bearer'), 'audit holds a value');
+});
+
+test('mcp-header: an ended yes is refused, a taken-back yes is refused, a live yes with the token removed answers 3; rm drops the entry', async () => {
+  ompGroup();
+  const d = await mcpProject('mcp-expire');
+  assert.equal(mcpAllow(['cloudflare-api', '--for', d], `${CF}\n2\n`).status, 0);
+  assert.equal((await mcpHeaderRun(d, ['cloudflare-api'])).status, 0);
+
+  // Move the end into the past (what two hours later looks like).
+  const id = (await grantsOf()).find((g) => g.project.name === 'mcp-expire').id;
+  const file = path.join(dev, 'home/mcp/grants', `${id}.json`);
+  const g = JSON.parse(await fs.readFile(file, 'utf8'));
+  await fs.writeFile(file, JSON.stringify({ ...g, until: new Date(Date.now() - 1000).toISOString() }));
+  const late = await mcpHeaderRun(d, ['cloudflare-api']);
+  assert.equal(late.status, 2);
+  assert.equal(late.stdout, '');
+  assert.match(late.stderr, /no live yes for cloudflare-api in project mcp-expire/);
+  const st = broker(['mcp', 'add', 'cloudflare-api'], d);
+  assert.equal(st.status, 3);
+  assert.match(st.stdout, /needs Ken's yes for project mcp-expire \(ended /);
+  assert.equal(await fs.lstat(path.join(d, '.mcp.json')).catch(() => null), null);
+
+  // A new yes works again; taking it back (revoke) stops the header at the next connect.
+  assert.equal(mcpAllow(['cloudflare-api', '--for', d], '3\n').status, 0);
+  assert.equal((await mcpHeaderRun(d, ['cloudflare-api'])).stdout, `Bearer ${CF}\n`);
+  ok(broker(['mcp', 'add', 'cloudflare-api'], d));
+  const rev = mcpRevoke(['cloudflare-api', '--for', d, '--by', 'ken']);
+  assert.equal(rev.status, 0, rev.stderr);
+  assert.match(rev.stdout, /\+ Taken back: cloudflare-api for mcp-expire\./);
+  const after = await mcpHeaderRun(d, ['cloudflare-api']);
+  assert.equal(after.status, 2);
+  assert.equal(after.stdout, '');
+  assert.match(mcpRevoke(['cloudflare-api', '--for', d]).stdout, /Nothing to take back/);
+  // The entry stays in the file until the agent removes it; a new add asks again.
+  assert.match(ok(broker(['mcp', 'list'], d)).stdout, /the owner's yes: taken back\]/);
+  const rm = ok(broker(['mcp', 'rm', 'cloudflare-api'], d));
+  assert.match(rm.stdout, /cloudflare-api is off: removed it, and .*\.mcp\.json too/);
+  assert.ok(rm.stdout.includes(`sudo agent-broker-admin mcp-revoke cloudflare-api --for ${d}`));
+  assert.equal(await fs.lstat(path.join(d, '.mcp.json')).catch(() => null), null);
+  assert.equal(broker(['mcp', 'add', 'cloudflare-api'], d).status, 3);
+
+  // The token is gone from the stack while a yes is live: the header answers 3 (no stored token) and prints nothing.
+  assert.equal(mcpAllow(['cloudflare-api', '--for', d], '3\n').status, 0);
+  const secrets = lib.DIR.stackSecrets;
+  const file2 = path.join(secrets, (await fs.readdir(secrets)).find((n) => n.startsWith('mcpstack')));
+  const before = await fs.readFile(file2, 'utf8');
+  await fs.writeFile(file2, before.split('\n').filter((l) => !l.includes('CLOUDFLARE_API_TOKEN')).join('\n'));
+  const none = await mcpHeaderRun(d, ['cloudflare-api']);
+  await fs.writeFile(file2, before);
+  assert.equal(none.status, 3);
+  assert.equal(none.stdout, '');
+  assert.match(none.stderr, /stack mcpstack has no value for CLOUDFLARE_API_TOKEN/);
+});
+
+test('the wrapper: mcp add reads the broker through the status call, and mcp-header reaches the broker with its stdout and exit code intact', async () => {
+  ompGroup();
+  const d = await mcpProject('mcp-wrap');
+  const proc = await fakeProc([['demo-omp', PROGRAM]]);
+  const cgroupFile = path.join(proc, 'cgroup');
+  await fs.writeFile(cgroupFile, cgroupOf('paseo.service'));
+  const fakeBroker = path.join(proc, 'broker.sh');
+  await fs.writeFile(fakeBroker, `#!/bin/bash\nexec '${process.execPath}' '${path.join(BIN, 'agent-broker.mjs')}' "$@"\n`, { mode: 0o700 });
+  const standMcp = path.join(proc, 'mcp.sh');
+  await fs.writeFile(standMcp, `#!/bin/bash\nexec '${process.execPath}' '${path.join(BIN, 'mcp.mjs')}' "$@"\n`, { mode: 0o700 });
+  const wrapper = path.resolve(import.meta.dirname, '../wrappers/agent-broker');
+  const viaWrapper = (args, cwd = d) => spawnSync('bash', [wrapper, ...args], {
+    cwd, encoding: 'utf8',
+    env: { ...env, SUDO_UID: '1000', AGENT_BROKER_DEV_BROKER: fakeBroker, AGENT_BROKER_DEV_MCP: standMcp, AGENT_BROKER_DEV_CGROUP_FILE: cgroupFile, AGENT_BROKER_DEV_PROC: proc, AGENT_BROKER_DEV_PID: '900' },
+  });
+  const waiting = viaWrapper(['mcp', 'add', 'cloudflare-api']);
+  assert.equal(waiting.status, 3, waiting.stderr);
+  assert.ok(waiting.stdout.includes(`Ask Ken to run:  sudo agent-broker-admin mcp-allow cloudflare-api --for ${d}`), waiting.stdout);
+  assert.equal(mcpAllow(['cloudflare-api', '--for', d], `${CF}\n3\n`).status, 0);
+  assert.equal(viaWrapper(['mcp', 'add', 'cloudflare-api']).status, 0);
+  assert.deepEqual(await readMcp(d), { mcpServers: { 'cloudflare-api': CF_ENTRY } });
+  const header = viaWrapper(['mcp-header', 'cloudflare-api', '--json']);
+  assert.equal(header.status, 0, header.stderr);
+  assert.deepEqual(JSON.parse(header.stdout), { Authorization: `Bearer ${CF}` });
+  assert.equal(viaWrapper(['mcp-header', 'rea']).status, 2);
+  // Without a broker to ask, an account server is not guessed at: the folder is not changed.
+  const e = await gitFolder('mcp-wrap-down');
+  const down = spawnSync('bash', [wrapper, 'mcp', 'add', 'cloudflare-api'], { cwd: e, encoding: 'utf8', env: { ...env, AGENT_BROKER_DEV_BROKER: '/bin/false', AGENT_BROKER_DEV_MCP: standMcp } });
+  assert.equal(down.status, 2);
+  assert.match(down.stderr, /the broker did not answer .* nothing was changed/);
+  assert.equal(await fs.lstat(path.join(e, '.mcp.json')).catch(() => null), null);
+  await fs.rm(proc, { recursive: true, force: true });
+});
+
+test('the admin wrapper adds who ran sudo to mcp-allow and mcp-revoke, and a --by typed by the caller loses', async () => {
+  const wrapper = path.resolve(import.meta.dirname, '../wrappers/agent-broker-admin');
+  const log = path.join(dev, 'admin-argv.log');
+  const stand = path.join(dev, 'admin-stand-in.sh');
+  await fs.writeFile(stand, `#!/bin/bash\nprintf '%s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
+  const run = (args) => spawnSync('bash', [wrapper, ...args], { encoding: 'utf8', env: { ...env, AGENT_BROKER_DEV_ADMIN: stand, SUDO_USER: 'ken' } });
+  assert.equal(run(['mcp-allow', 'cloudflare-api', '--for', '/x', '--by', 'evil']).status, 0);
+  assert.equal(run(['mcp-revoke', 'all']).status, 0);
+  const lines = (await fs.readFile(log, 'utf8')).trim().split('\n');
+  assert.equal(lines[0], 'mcp-allow cloudflare-api --for /x --by evil --by ken');
+  assert.equal(lines[1], 'mcp-revoke all --by ken');
 });

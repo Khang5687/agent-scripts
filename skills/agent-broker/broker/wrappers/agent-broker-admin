@@ -71,6 +71,10 @@ case "${1:-}" in
     fi
     exec "$NODE" "$HELPER" "$@" -- "${ADMIN[@]}"
     ;;
+  mcp-allow | mcp-revoke)
+    # The owner's yes for an account MCP server (same shape as agent-vault add --for): the name of who ran sudo goes into the record.
+    exec "${ADMIN[@]}" "$@" --by "${SUDO_USER:-$(id -un)}"
+    ;;
   *)
     exec "${ADMIN[@]}" "$@"
     ;;

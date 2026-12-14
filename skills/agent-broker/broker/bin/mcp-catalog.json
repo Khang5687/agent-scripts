@@ -12,6 +12,7 @@
     "cloudflare-api": {
       "purpose": "Cloudflare API (DNS, Workers, Pages, R2 ...) through Cloudflare's hosted MCP server",
       "account": "CLOUDFLARE_API_TOKEN",
+      "header": { "name": "Authorization", "scheme": "Bearer" },
       "config": {
         "type": "http",
         "url": "https://mcp.cloudflare.com/mcp"

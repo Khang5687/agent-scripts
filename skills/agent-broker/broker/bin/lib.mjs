@@ -40,11 +40,12 @@ export const DIR = {
   ssh: path.join(HOME, '.ssh'), //                    authorized_keys  the one forced-command key of the sending machine
   outbox: path.join(HOME, 'sync-outbox'), //          <stack>.<KEY>.json   token copies the sending side has not delivered yet
   vault: path.join(HOME, 'vault'), //                 robot.json, requests/, grants/, uses.jsonl, bw/ (agent-vault; no value but the robot's)
+  mcp: path.join(HOME, 'mcp'), //                     grants/M<n>.json  the owner's yes for an account MCP server in one project (no value)
 };
 
 /** Account tokens live in the stack; a project value of the same name overrides it (e.g. a project-scoped token). */
-// CLOUDFLARE_API_TOKEN: stored per stack for account MCP servers (mcp-catalog.json `cloudflare-api`); no broker
-// action uses it yet.
+// CLOUDFLARE_API_TOKEN: stored per stack for account MCP servers (mcp-catalog.json `cloudflare-api`); handed out only by
+// `agent-broker mcp-header`, to a project the owner said yes to (mcp-account.mjs).
 export const ACCOUNT_KEYS = ['NETLIFY_AUTH_TOKEN', 'SUPABASE_ACCESS_TOKEN', 'APIFY_TOKEN', 'VERCEL_TOKEN', 'CLOUDFLARE_API_TOKEN'];
 export const SERVICES = ['netlify', 'vercel', 'supabase', 'apify'];
 export const CA_FILE = path.join(path.dirname(new URL(import.meta.url).pathname), 'supabase-ca.pem');

@@ -83,7 +83,7 @@ export async function scopeOf(cwd) {
 
 const numOf = (id) => Number(String(id).replace(/\D/g, ''));
 
-async function readRecords(dir, re) {
+export async function readRecords(dir, re) {
   const names = (await fs.readdir(dir).catch(() => [])).filter((n) => re.test(n));
   const out = [];
   for (const n of names) {
@@ -91,10 +91,10 @@ async function readRecords(dir, re) {
   }
   return out.sort((a, b) => numOf(a.id) - numOf(b.id));
 }
-const exists = (file) => fs.access(file).then(() => true, () => false);
+export const exists = (file) => fs.access(file).then(() => true, () => false);
 
 /** Writes <prefix><n>.json with the next free number. A hard link makes the name appear whole and exactly once. */
-async function newRecord(dir, prefix, body) {
+export async function newRecord(dir, prefix, body) {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const re = new RegExp(`^${prefix}(\\d+)\\.json$`);
   let n = 1 + Math.max(0, ...(await fs.readdir(dir)).map((f) => Number(re.exec(f)?.[1] ?? 0)));
@@ -251,7 +251,7 @@ function renderReport(r, now = new Date()) {
 
 // ---- Agent verbs: list, fill, grants -----------------------------------------------------------------------------
 
-const out = (text) => process.stdout.write(`${text}\n`);
+export const out = (text) => process.stdout.write(`${text}\n`);
 
 async function list() {
   const items = await withVault((v) => v.items());
@@ -398,7 +398,7 @@ export async function agentVerb(cwd, [verb, ...args]) {
 // ---- The owner's verbs: allow, revoke, add (run with sudo; a person at a terminal) --------------------------------
 
 /** One prompter for a whole run: a terminal (hidden answers: no echo) or piped lines (tests). */
-function prompter() {
+export function prompter() {
   const tty = Boolean(process.stdin.isTTY);
   let muted = false;
   const sink = new Writable({ write(chunk, _enc, cb) { if (!muted) process.stdout.write(chunk); cb(); } });
@@ -431,10 +431,10 @@ function prompter() {
 }
 
 /** A sudo-only verb is for a person: stdin must be a terminal (tests pass the dev root). */
-function needTerminal() {
+export function needTerminal(command = 'sudo agent-vault ...') {
   if (process.stdin.isTTY) return;
   if (DEV && process.env.AGENT_VAULT_FORCE_TTY !== '1') return;
-  fail('this is the owner\'s command: run it yourself in a terminal (sudo agent-vault ...)');
+  fail(`this is the owner's command: run it yourself in a terminal (${command})`);
 }
 
 /** Re-reads the request: stops when it is no longer waiting (answered by another terminal, approve or reject). */
@@ -444,18 +444,20 @@ async function stillPending(id) {
 }
 
 /**
- * The one way of saying yes, for allow and for add --for: "? 1 once  2 two hours  3 always  n no, or a length".
- * Returns { kind, until } (until is null unless timed), or null for no.
+ * The one way of saying yes, for allow and add --for here and for `agent-broker-admin mcp-allow`:
+ * the menu "1 once, 2 two hours, 3 always, n no, or a typed length". Returns { kind, until } (until is null unless timed), or null for no.
+ * `once: false` leaves "1 once" out of the menu and refuses it: a use that has no single moment (an MCP server connects
+ * again and again) has no "once".
  */
-async function askLength(p) {
+export async function askLength(p, { once = true } = {}) {
   for (;;) {
-    const a = (await p.ask('? 1 once  2 two hours  3 always  n no, or a length like 30m 3h 7d 1w: ')).trim().toLowerCase();
+    const a = (await p.ask(`? ${once ? '1 once  ' : ''}2 two hours  3 always  n no, or a length like 30m 3h 7d 1w: `)).trim().toLowerCase();
     if (a === 'n' || a === 'no') return null;
-    if (a === '1' || a === 'once') return { kind: 'once', until: null };
+    if (once && (a === '1' || a === 'once')) return { kind: 'once', until: null };
     if (a === '3' || a === 'always') return { kind: 'always', until: null };
     if (a === '2') return { kind: 'timed', until: new Date(Date.now() + 2 * 3600e3).toISOString() }; // the menu's own choice: no second confirm
     const ms = parseDuration(a);
-    if (ms === null) { out('Not understood. Type 1, 2, 3, n, or a length: a number and m, h, d or w (30m, 3h, 7d, 1w; at most a year).'); continue; }
+    if (ms === null) { out(`Not understood. Type ${once ? '1, ' : ''}2, 3, n, or a length: a number and m, h, d or w (30m, 3h, 7d, 1w; at most a year).`); continue; }
     const end = new Date(Date.now() + ms);
     out(`  Ends  ${DAYS[end.getDay()]} ${ymd(end)} ${hm(end)}`);
     const ok = (await p.ask('? Save this? [Y/n]: ')).trim().toLowerCase();

@@ -60,8 +60,38 @@ Run it in the project folder (the git top level of the folder you are in; the fo
 - `mcp list`: every catalog server, and `on` / `off` for this folder (`on*`: the entry in the file differs from the catalog, so the broker leaves it alone).
 - `mcp add <name>`: writes the server into the project's root `.mcp.json` (`{"mcpServers": {...}}`; OMP and Claude Code both read it; OMP starts the server on first use, Claude Code asks once to approve the file). Free servers (`account: none`, today `rea`) you turn on yourself when the task needs them. Entries you or the owner wrote by hand stay untouched; `add` never overwrites a different entry of the same name.
 - `mcp rm <name>`: removes that one entry. The file goes too only when nothing else is in it.
-- Account servers (today `cloudflare-api`, needs `CLOUDFLARE_API_TOKEN`) are listed, and `add` refuses them: they need the owner's yes and are not built yet.
-- It runs as you, not as the broker user (it only writes your project file and needs no stored value). Codex (`.codex/config.toml`) is not covered.
+- It runs as you, not as the broker user (it only writes your project file; for an account server it asks the broker one question, below). Codex (`.codex/config.toml`) is not covered.
+
+### Account servers (today `cloudflare-api`, key `CLOUDFLARE_API_TOKEN`)
+
+The token is never in a file and never in your chat. The owner says yes once, with one sudo password, the way `agent-vault add --for` does.
+
+**What you do** (the folder must be a registered broker project: its account stack is where the token lives; if it is not, ask Ken which stack, then `agent-broker init --stack <stack>`):
+
+1. `agent-broker mcp add cloudflare-api`. With no live yes it changes nothing, prints a line `Ask Ken to run:  sudo agent-broker-admin mcp-allow cloudflare-api --for <folder>`, and **exits 3**. Give Ken that command as a numbered `C` command (the project-folder path is already in it) and keep working.
+2. Ken runs it. It prints `Project <name> (<folder>)`, asks for the token (hidden) only if the stack has none, then for how long: `2 two hours`, `3 always`, `n` no, or a length (`30m 3h 7d 1w`). Saving the token in that run is part of the same yes. **There is no "once"** for an MCP server: it connects again and again, so a single use has no meaning; typing `1` is refused.
+3. When Ken says it is done, run `mcp add cloudflare-api` again. It writes the entry and exits 0. `mcp list` shows `account CLOUDFLARE_API_TOKEN: token stored in stack <s>; the owner's yes: until <time>` (never a value).
+4. When the time ends the header command prints nothing and the server stops connecting (401). `mcp add` then says `ended ...` and prints the same command again. `mcp rm cloudflare-api` removes the entry; it does not end Ken's yes. Ken ends it with `sudo agent-broker-admin mcp-revoke cloudflare-api --for <folder>` (or `mcp-revoke all`).
+
+**The entry** (`.mcp.json`, one entry serves OMP and Claude Code; each ignores the field it does not read):
+
+```json
+"cloudflare-api": {
+  "type": "http",
+  "url": "https://mcp.cloudflare.com/mcp",
+  "headers": { "Authorization": "!/usr/local/bin/agent-broker mcp-header cloudflare-api" },
+  "headersHelper": "/usr/local/bin/agent-broker mcp-header cloudflare-api --json"
+}
+```
+
+- OMP runs a header value that starts with `!` as a command in the project folder (10 s) and uses its stdout. Claude Code runs `headersHelper` (JSON on stdout, 10 s, on every connect and on 401/403) and lets it win over `headers`. Neither caches the answer in the file.
+- `agent-broker mcp-header <server> [--json]` (runs as the broker user, like `key`) prints `Bearer <token>` (or `{"Authorization":"Bearer <token>"}`) only when **all** hold: the caller's cgroup is the one in group `omp`'s program grant and an ancestor process was started from that grant's folder or granted name (the same check as `key`); the folder is a registered project; that project has a live yes for the server; the stack holds the token. Exit 2 refused, 3 no stored token. The audit line holds the server, project, result and process chain, never a value.
+- Claude Code also needs: the folder trusted (it runs project-file helpers only after the trust dialog); its program name granted in group `omp` (`agent-broker-admin apply --group omp --omp-exe <dir> --omp-name claude --add-grant-omp <KEY>`, the `--omp-exe` the same as OMP's); and its process in the same cgroup unit as the grant. Not verified on the live host.
+- If a client cannot run the command it sends the literal `!...` text or nothing; the server answers 401. Nothing leaks.
+
+**What the guard does not stop.** It is a guard, not a wall (like `key`). Your own shell call runs under the same OMP or Claude process as the header command, so it passes the same checks: you could run `agent-broker mcp-header cloudflare-api` yourself and see the token. **Do not.** Treat the output as a secret: never run it, never print it, never put it in a file. The guard stops other programs, other cgroups and projects with no yes; it cannot tell OMP's header call from your shell tool. It also trusts the folder the caller is in, so "this project" is recorded, not proven. Ken's yes ends the use of the token at the next connect; a connection already open keeps working until it drops. Suggested add-on, not built here: have the agent-home shell guard (`hooks/secret-guard`) deny `agent-broker mcp-header` and `agent-broker key` in agent shell calls; OMP's own header resolution is not a shell tool call.
+
+**Install** (owner, once): `sudo ./install.sh` (copies `bin/*.mjs`, the catalog and the changed `agent-broker-admin` wrapper; no sudoers change, the broker's rule already covers `mcp-status` and `mcp-header`). Group `omp` with a program grant must exist (`omp-move` makes it).
 
 ## Logins (agent-vault)
 

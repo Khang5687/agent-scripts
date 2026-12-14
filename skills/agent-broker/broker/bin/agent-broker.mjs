@@ -17,6 +17,7 @@ import {
 } from './lib.mjs';
 import { deliver, describeDelivery, healthNotes } from './sync.mjs';
 import { mcp } from './mcp.mjs';
+import { accountServer, liveGrant, mcpScope, mcpStatus } from './mcp-account.mjs';
 import { agentVerb } from './vault.mjs';
 import { COMPOSE_COMMAND_NAMES, COMPOSE_COMMANDS, COMPOSE_ENV, commandProblems, configProblems, fileEntryProblem, fileListProblems, needsCheck, takesStdin } from './compose-guard.mjs';
 
@@ -35,7 +36,11 @@ const HELP = `agent-broker <service> <action> [options]      run inside the proj
                              \`agent-vault ...\`, see the skill's "Logins" section)
   agent-broker mcp list | add <name> | rm <name>   MCP servers for this project folder (the git top level): one catalog, each
                              project turns on only what it needs; \`add\` writes the entry into the project's .mcp.json (OMP and
-                             Claude Code read it), \`rm\` removes it. Free servers only; account servers are listed, not built yet
+                             Claude Code read it), \`rm\` removes it. Free servers an agent turns on itself; an account server
+                             (cloudflare-api) needs the owner's yes first: \`add\` then prints the one command he runs and exits 3
+  agent-broker mcp-header <server> [--json]   for an MCP client's header line (OMP "!command", Claude Code headersHelper): prints
+                             the account token as an Authorization value, only to OMP / Claude Code and only while the owner's yes
+                             for this project is live; refused for anything else
   agent-broker health        can the broker serve every key its groups promise? one line, no values; exit 0 = healthy
   agent-broker sync-retry    try the token copies still waiting for the other machine (what the timer runs); no arguments:
                              it can only send what is already queued, to the one pinned target
@@ -909,30 +914,81 @@ async function ancestors() {
 async function keyValue(group, key) {
   checkName(group ?? '', 'group');
   if (!KEY.test(key ?? '')) fail(`invalid key name: ${key ?? '(missing)'}`);
-  let chain = [];
-  let result = 'error';
+  const state = { result: 'error', chain: [] };
   try {
-    const unit = await callerUnit().catch((e) => { result = 'bad-caller'; throw e; });
-    const grant = (await loadGroup(group)).grants.find((g) => g.omp);
-    if (!grant) { result = 'no-grant'; fail(`no program grant in group ${group}`); }
-    if (unit !== grant.cgroup) { result = 'bad-caller'; fail(`the caller is ${unit}, not ${grant.cgroup}`); }
-    chain = await ancestors();
-    const prefix = grant.exe.endsWith('/') ? grant.exe : `${grant.exe}/`;
-    const names = grant.names ?? [];
-    const fromProgram = (a) => (a.startsWith(prefix) && !a.split('/').some((p) => p === '..' || p === '.')) || (!a.includes('/') && names.includes(a));
-    if (!chain.some((a) => fromProgram(a.arg0))) { result = 'no-program'; fail(`no process above the caller was started from ${grant.exe}${names.length ? ` or as ${names.join('/')}` : ''}`); }
-    if (!grant.keys.includes(key)) { result = 'not-granted'; fail(`${key} is not granted in group ${group}`); }
+    const grant = await guardCaller(group, state);
+    if (!grant.keys.includes(key)) { state.result = 'not-granted'; fail(`${key} is not granted in group ${group}`); }
     const value = (await loadGroupSecrets(group))[key];
     if (value === undefined) {
-      result = 'no-value';
+      state.result = 'no-value';
       process.stderr.write(`agent-broker: group ${group} has no value for ${key}\n`);
       return 3;
     }
-    result = 'ok';
+    state.result = 'ok';
     process.stdout.write(`${value}\n`);
     return 0;
   } finally {
-    await audit({ key: group, name: key, result, chain: chain.map(({ pid, name }) => ({ pid, name })) });
+    await audit({ key: group, name: key, result: state.result, chain: state.chain.map(({ pid, name }) => ({ pid, name })) });
+  }
+}
+
+/**
+ * The caller checks `key` and `mcp-header` share (all must hold, else UsageError): the caller's cgroup is the omp grant's,
+ * and an ancestor process was started from the grant's program folder (or by a granted bare name). Returns the grant.
+ * Sets state.result to why it refused and state.chain to the ancestors it saw, for the audit line (no command lines).
+ */
+async function guardCaller(group, state) {
+  const unit = await callerUnit().catch((e) => { state.result = 'bad-caller'; throw e; });
+  const grant = (await loadGroup(group)).grants.find((g) => g.omp);
+  if (!grant) { state.result = 'no-grant'; fail(`no program grant in group ${group}`); }
+  if (unit !== grant.cgroup) { state.result = 'bad-caller'; fail(`the caller is ${unit}, not ${grant.cgroup}`); }
+  state.chain = await ancestors();
+  const prefix = grant.exe.endsWith('/') ? grant.exe : `${grant.exe}/`;
+  const names = grant.names ?? [];
+  const fromProgram = (a) => (a.startsWith(prefix) && !a.split('/').some((p) => p === '..' || p === '.')) || (!a.includes('/') && names.includes(a));
+  if (!state.chain.some((a) => fromProgram(a.arg0))) { state.result = 'no-program'; fail(`no process above the caller was started from ${grant.exe}${names.length ? ` or as ${names.join('/')}` : ''}`); }
+  return grant;
+}
+
+// The group whose program grant names the programs that may get an MCP token: the one `omp-move` and the key lines use.
+const MCP_GROUP = 'omp';
+
+/**
+ * agent-broker mcp-header <server> [--json]: the Authorization value of an account MCP server, for a client's header line
+ * (OMP "!command", Claude Code headersHelper). Prints "<Scheme> <token>" + newline, or with --json {"<Header>":"<Scheme> <token>"}.
+ * All must hold: the same caller checks as `key` (cgroup + a granted program above it, see guardCaller; the program grant is
+ * the one in group "omp"); the folder (cwd) is a registered project; that project has a LIVE yes for this server (an ended one
+ * refuses, so the length the owner picked is enforced at every connect and reconnect); its stack holds the token. Exit 2
+ * refused, 3 yes given but no stored token. Audit: server, project, result, pid chain; never a value.
+ */
+async function mcpHeader(cwd, args) {
+  const json = args.includes('--json');
+  const [server, ...extra] = args.filter((a) => a !== '--json');
+  if (extra.length) fail(`unexpected arguments: ${extra.join(' ')}`);
+  const state = { result: 'error', chain: [] };
+  let project = null;
+  try {
+    await guardCaller(MCP_GROUP, state);
+    const def = await accountServer(server);
+    let scope;
+    try {
+      scope = await mcpScope(cwd);
+    } catch (e) { state.result = 'no-project'; throw e; }
+    project = scope.name;
+    const yes = await liveGrant(server, scope.key);
+    if (!yes) { state.result = 'no-yes'; fail(`no live yes for ${server} in project ${scope.name} (the owner runs: sudo agent-broker-admin mcp-allow ${server} --for ${scope.folder})`); }
+    const value = scope.stack ? (await loadStackSecrets(scope.stack))[def.account] : undefined;
+    if (value === undefined) {
+      state.result = 'no-value';
+      process.stderr.write(`agent-broker: stack ${scope.stack ?? '(none)'} has no value for ${def.account}\n`);
+      return 3;
+    }
+    const header = `${def.header.scheme} ${value}`;
+    state.result = 'ok';
+    process.stdout.write(json ? `${JSON.stringify({ [def.header.name]: header })}\n` : `${header}\n`);
+    return 0;
+  } finally {
+    await audit({ mcpHeader: server, project, result: state.result, chain: state.chain.map(({ pid, name }) => ({ pid, name })) });
   }
 }
 
@@ -1008,8 +1064,13 @@ async function health() {
 
 async function main(argv) {
   const cwd = process.cwd(); // the caller's folder (sudo keeps it): it decides the project
-  // mcp writes the caller's own folder and needs nothing of the broker's home: no mkdirs, no chdir (installed, the wrapper runs mcp.mjs as the caller)
-  if (argv[0] === 'mcp') { for (const line of await mcp(cwd, argv.slice(1))) console.log(line); return 0; }
+  // mcp writes the caller's own folder and needs nothing of the broker's home: no mkdirs, no chdir. Installed, the wrapper runs
+  // mcp.mjs as the caller and it asks `mcp-status` below; this branch is the dev root's (same user, status read in-process).
+  if (argv[0] === 'mcp') {
+    const { lines, code } = await mcp(cwd, argv.slice(1), { status: () => mcpStatus(cwd) });
+    for (const line of lines) console.log(line);
+    return code;
+  }
   await mkdirs();
   process.chdir(DIR.tmp);
   const [service, action, ...args] = argv;
@@ -1019,6 +1080,8 @@ async function main(argv) {
   if (service === 'result') return result(action);
   if (service === 'run') return runGroup(action);
   if (service === 'key') return keyValue(action, args[0]);
+  if (service === 'mcp-header') return mcpHeader(cwd, [action, ...args].filter((a) => a !== undefined));
+  if (service === 'mcp-status') { console.log(JSON.stringify(await mcpStatus(cwd))); return 0; }
   if (service === 'health') return health();
   if (service === 'vault') return agentVerb(cwd, [action, ...args].filter((a) => a !== undefined));
   if (service === 'sync-retry') {
