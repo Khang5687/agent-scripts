@@ -15,6 +15,17 @@ OWNER=${SUDO_USER:-}
 [ -n "$OWNER" ] && [ "$OWNER" != root ] || { echo "run it with sudo from your own account" >&2; exit 1; }
 SRC=$(cd "$(dirname "$0")" && pwd)
 ROOT=/opt/agent-broker
+# Install only code that holds everything on main: a checkout left on another branch would roll back shipped fixes
+# (2026-12-14: the shared clone sat on a model-facts branch and the install undid two broker commits).
+# Checked as the owner (root's git refuses the owner's repo). ANY_BRANCH=1 skips it for a deliberate test install.
+if [ "${ANY_BRANCH:-}" != 1 ] && sudo -u "$OWNER" git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
+  sudo -u "$OWNER" git -C "$SRC" fetch -q origin main 2>/dev/null || echo "note: could not fetch origin main; checking against the last fetched copy" >&2
+  if ! sudo -u "$OWNER" git -C "$SRC" merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
+    echo "stop: $SRC is on $(sudo -u "$OWNER" git -C "$SRC" rev-parse --abbrev-ref HEAD), which lacks commits on origin/main; installing it would roll back shipped broker code." >&2
+    echo "  install from main instead (a worktree of origin/main works), or run with ANY_BRANCH=1 for a deliberate test install" >&2
+    exit 1
+  fi
+fi
 case "$(uname -s)" in
   Darwin) OS=mac HOME_D=/Users/_deployer HOME_GROUP=staff ROOT_GROUP=wheel OWNER_HOME=/Users/$OWNER ;;
   Linux) OS=linux HOME_D=/home/_deployer HOME_GROUP=_deployer ROOT_GROUP=root OWNER_HOME=$(getent passwd "$OWNER" | cut -d: -f6) ;;

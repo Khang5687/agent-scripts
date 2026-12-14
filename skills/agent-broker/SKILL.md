@@ -206,7 +206,9 @@ Each `agent-broker-admin` call asks your password.
    `/opt/agent-broker` (own Node, the cloud CLIs), the commands, the sudo rule and the CLI guard. It sets `_deployer`'s
    shell to `/bin/sh` so the other machine's one SSH key can deliver tokens; the account has no password. If step 3
    stops with `spawnSync .../esbuild/bin/esbuild ETXTBSY`, run it again: npm runs the 5 esbuild setup scripts at once,
-   and on an empty npm cache 2 of them failed this way once (Omen, 2026-11-18); the rerun passed.
+   and on an empty npm cache 2 of them failed this way once (Omen, 2026-11-18); the rerun passed. It stops when the
+   checkout lacks commits on `origin/main` (another agent may have left the shared clone on its own branch; that undid
+   two broker commits on 2026-12-14): run it from a worktree of `origin/main` instead.
 2. AppArmor, once, so bwrap may run:
    `sudo install -m 644 /opt/agent-broker/apparmor/bwrap /etc/apparmor.d/bwrap && sudo apparmor_parser -r /etc/apparmor.d/bwrap`.
    Side effect: every user of the machine, agents included, may then use bwrap. Undo: `sudo apparmor_parser -R /etc/apparmor.d/bwrap && sudo rm /etc/apparmor.d/bwrap`.
