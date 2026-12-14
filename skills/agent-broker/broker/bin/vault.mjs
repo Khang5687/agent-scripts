@@ -443,6 +443,37 @@ async function stillPending(id) {
   if (now.status !== 'pending') fail(`request ${id} was already answered (${now.status}); nothing changed`);
 }
 
+/**
+ * The one way of saying yes, for allow and for add --for: "? 1 once  2 two hours  3 always  n no, or a length".
+ * Returns { kind, until } (until is null unless timed), or null for no.
+ */
+async function askLength(p) {
+  for (;;) {
+    const a = (await p.ask('? 1 once  2 two hours  3 always  n no, or a length like 30m 3h 7d 1w: ')).trim().toLowerCase();
+    if (a === 'n' || a === 'no') return null;
+    if (a === '1' || a === 'once') return { kind: 'once', until: null };
+    if (a === '3' || a === 'always') return { kind: 'always', until: null };
+    if (a === '2') return { kind: 'timed', until: new Date(Date.now() + 2 * 3600e3).toISOString() }; // the menu's own choice: no second confirm
+    const ms = parseDuration(a);
+    if (ms === null) { out('Not understood. Type 1, 2, 3, n, or a length: a number and m, h, d or w (30m, 3h, 7d, 1w; at most a year).'); continue; }
+    const end = new Date(Date.now() + ms);
+    out(`  Ends  ${DAYS[end.getDay()]} ${ymd(end)} ${hm(end)}`);
+    const ok = (await p.ask('? Save this? [Y/n]: ')).trim().toLowerCase();
+    if (ok === '' || ok === 'y' || ok === 'yes') return { kind: 'timed', until: end.toISOString() };
+  }
+}
+
+/** Writes a yes (grant) and answers every waiting use request for that login in that project with it. */
+async function grantYes({ login, project, kind, until, by, link }) {
+  await ensure();
+  const now = new Date();
+  const id = await newRecord(dirs().grants, 'G', { login, project, kind, ...(until && { until }), createdAt: now.toISOString(), allowedBy: by, ...link });
+  for (const r of await vaultRequests()) {
+    if (r.status === 'pending' && !isSiteReq(r) && same(r.login, login) && r.project.key === project.key) await saveRequest({ ...r, status: 'allowed', grant: id, decidedAt: now.toISOString(), decidedBy: by });
+  }
+  return { id, now };
+}
+
 async function allow(args) {
   const { opts, positional } = parseArgs(args, { by: 'string' });
   if (positional.length !== 1) fail('usage: sudo agent-vault allow R<n>   (the length is asked, never typed on the command line)');
@@ -454,35 +485,17 @@ async function allow(args) {
   out(`Request ${req.id}\n  Login    ${req.login}\n  Project  ${req.project.name}\n  Folder   ${req.project.folder}\n  Chat     ${shortChat(req.chat)}\n  Use      ${req.use}`);
   const p = prompter();
   try {
-    let kind;
-    let until = null;
-    for (;;) {
-      const a = (await p.ask('? 1 once  2 two hours  3 always  n no, or a length like 30m 3h 7d 1w: ')).trim().toLowerCase();
-      if (a === 'n' || a === 'no') {
-        await stillPending(req.id);
-        await saveRequest({ ...req, status: 'denied', decidedAt: new Date().toISOString(), decidedBy: by });
-        await note({ vault: 'deny', request: req.id, login: req.login, project: req.project.name, chat: req.chat, by });
-        out(`Said no to ${req.id}. The agent must ask again.`);
-        return 0;
-      }
-      if (a === '1' || a === 'once') { kind = 'once'; break; }
-      if (a === '3' || a === 'always') { kind = 'always'; break; }
-      if (a === '2') { kind = 'timed'; until = new Date(Date.now() + 2 * 3600e3).toISOString(); break; } // the menu's own choice: no second confirm
-      const ms = parseDuration(a);
-      if (ms === null) { out('Not understood. Type 1, 2, 3, n, or a length: a number and m, h, d or w (30m, 3h, 7d, 1w; at most a year).'); continue; }
-      const end = new Date(Date.now() + ms);
-      out(`  Ends  ${DAYS[end.getDay()]} ${ymd(end)} ${hm(end)}`);
-      const ok = (await p.ask('? Save this? [Y/n]: ')).trim().toLowerCase();
-      if (ok === '' || ok === 'y' || ok === 'yes') { kind = 'timed'; until = end.toISOString(); break; }
+    const yes = await askLength(p);
+    if (!yes) {
+      await stillPending(req.id);
+      await saveRequest({ ...req, status: 'denied', decidedAt: new Date().toISOString(), decidedBy: by });
+      await note({ vault: 'deny', request: req.id, login: req.login, project: req.project.name, chat: req.chat, by });
+      out(`Said no to ${req.id}. The agent must ask again.`);
+      return 0;
     }
+    const { kind, until } = yes;
     await stillPending(req.id); // the answer took a while: another terminal may have answered or rejected it meanwhile
-    await ensure();
-    const now = new Date();
-    const id = await newRecord(dirs().grants, 'G', { login: req.login, project: req.project, kind, ...(until && { until }), createdAt: now.toISOString(), allowedBy: by, request: req.id });
-    await saveRequest({ ...req, status: 'allowed', grant: id, decidedAt: now.toISOString(), decidedBy: by });
-    for (const other of await vaultRequests()) { // waiting use asks for the same login in the same project are answered too
-      if (other.id !== req.id && other.status === 'pending' && !isSiteReq(other) && same(other.login, req.login) && other.project.key === req.project.key) await saveRequest({ ...other, status: 'allowed', grant: id, decidedAt: now.toISOString(), decidedBy: by });
-    }
+    const { id, now } = await grantYes({ login: req.login, project: req.project, kind, until, by, link: { request: req.id } }); // also answers req itself
     await note({ vault: 'allow', request: req.id, grant: id, login: req.login, project: req.project.name, chat: req.chat, kind, until, by });
     const what = `${req.project.name} may use ${req.login}`;
     out(kind === 'once' ? `+ ${what} once.` : kind === 'always' ? `+ ${what}. No end time.` : `+ ${what} until ${fmtWhen(until, now)}.`);
@@ -556,11 +569,16 @@ async function revoke(args) {
 const withScheme = (s) => (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
 
 async function add(args) {
-  const { opts, positional } = parseArgs(args, { by: 'string', site: 'list' });
-  if (positional.length !== 1) fail('usage: agent-vault add <name> [--site <website>]...   (websites are not secret, so they may be on the command line; the rest is asked)');
+  const { opts, positional } = parseArgs(args, { by: 'string', site: 'list', for: 'string' });
+  if (positional.length !== 1) fail('usage: agent-vault add <name> [--site <website>]... [--for <project folder>]   (websites are not secret, so they may be on the command line; the rest is asked)');
   const name = checkLogin(positional[0]);
   const given = (opts.site ?? []).flatMap((s) => s.split(/[\s,]+/)).filter(Boolean);
   for (const site of given) if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: ${SITE_RULE}`);
+  let scope = null; // --for: the project whose yes this command is (the same key `fill` finds from its own folder)
+  if (opts.for !== undefined) {
+    if (!(await fs.stat(opts.for).catch(() => null))?.isDirectory()) fail(`--for ${opts.for}: not a folder on this machine`);
+    scope = await scopeOf(opts.for);
+  }
   needTerminal();
   // Each bw call takes 1-2 s, so the vault is read while the owner types (the questions don't depend on it).
   const check = withVault((v) => v.items()).then((items) => items.some((i) => same(i.name, name)), (e) => e);
@@ -583,12 +601,31 @@ async function add(args) {
       const a = (await p.ask(`"${name}" already exists in the Agents space. Replace it? [y/N]: `)).trim().toLowerCase();
       if (a !== 'y' && a !== 'yes') { out('Left as it was.'); return 0; }
     }
+    const by = /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner';
+    let yes = null; // asked last (after the login parts and notes), saved after the login: n still saves the login
+    if (scope) {
+      out(`  Project  ${scope.name}  (${scope.folder})`);
+      yes = await askLength(p);
+    }
     out('Saving to the vault (about 10 seconds)...');
     const how = await withVault((v) => v.add({ name, uris: [...new Set(sites.map(withScheme))], username, password, totp, notes }));
-    await note({ vault: 'add', login: name, how, by: /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner' });
-    out(`+ ${how === 'replaced' ? 'Replaced' : 'Saved'} "${name}" in the Agents space.`);
+    await note({ vault: 'add', login: name, how, by });
+    const verb = how === 'replaced' ? 'Replaced' : 'Saved';
+    if (!scope) out(`+ ${verb} "${name}" in the Agents space.`);
     if (!sites.length) out('# No website yet: an agent suggests one (agent-vault site), you approve it.');
-    out('# No agent may use it until you say yes.');
+    if (!scope) {
+      out('# No project has a yes yet. The first agent that needs it asks you (allow).');
+      return 0;
+    }
+    if (!yes) {
+      out(`+ ${verb} "${name}". You said no: ${scope.name} has no yes yet. The first agent that needs it asks you (allow).`);
+      return 0;
+    }
+    const { id, now } = await grantYes({ login: name, project: scope, kind: yes.kind, until: yes.until, by, link: { via: 'add' } });
+    await note({ vault: 'allow', via: 'add', grant: id, login: name, project: scope.name, kind: yes.kind, until: yes.until, by });
+    const what = `${scope.name} may use it`;
+    out(`+ ${verb} "${name}". ${yes.kind === 'once' ? `${what} once.` : yes.kind === 'always' ? `${what}. No end time.` : `${what} until ${fmtWhen(yes.until, now)}.`}`);
+    out(`# Undo: sudo agent-vault revoke ${name}`);
     return 0;
   } finally {
     p.close();
@@ -600,7 +637,7 @@ export async function adminVerb([verb, ...args]) {
     case 'allow': return allow(args);
     case 'revoke': return revoke(args);
     case 'add': return add(args);
-    default: return fail(`unknown vault verb: ${verb ?? '(none)'}. The owner uses: allow R<n>, revoke <name>|all [--project <folder>], add <name>`);
+    default: return fail(`unknown vault verb: ${verb ?? '(none)'}. The owner uses: allow R<n>, revoke <name>|all [--project <folder>], add <name> [--site <web>]... [--for <folder>]`);
   }
 }
 

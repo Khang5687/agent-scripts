@@ -145,10 +145,17 @@ test.after(async () => {
   await fs.rm(dev, { recursive: true, force: true });
 });
 
+// Chrome 158 lists the url given to /json/new but never loads it (the tab stays about:blank, the site gets no hit), so
+// the tab is opened blank and sent there with Page.navigate.
 const openTab = async (url) => {
-  const r = await fetch(`http://127.0.0.1:${cdpPort}/json/new?${url}`, { method: 'PUT' });
+  const r = await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' });
   const t = await r.json();
-  await new Promise((r2) => setTimeout(r2, 500));
+  const p = await Page.connect(t.webSocketDebuggerUrl);
+  try {
+    await p.navigate(url);
+    for (let i = 0; i < 100 && (await p.eval('location.href')) !== url; i++) await new Promise((r2) => setTimeout(r2, 50));
+  } finally { p.close(); }
+  await new Promise((r2) => setTimeout(r2, 300));
   return t;
 };
 const closeTab = (t) => fetch(`http://127.0.0.1:${cdpPort}/json/close/${t.id}`).catch(() => {});

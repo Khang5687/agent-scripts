@@ -350,7 +350,7 @@ test('add stores site, username, password, 2FA key and visible notes; the same n
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Websites \(several ok, separated by spaces; blank = an agent suggests one\): Username: Password \(hidden\): 2FA key \(hidden, blank = none\): /);
   assert.match(r.stdout, /Notes are NOT secret/);
-  assert.match(r.stdout, /\+ Saved "gitlab" in the Agents space\.\n# No agent may use it until you say yes\./);
+  assert.match(r.stdout, /\+ Saved "gitlab" in the Agents space\.\n# No project has a yes yet\. The first agent that needs it asks you \(allow\)\.\n$/);
   const stored = JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.find((i) => i.name === 'gitlab');
   assert.deepEqual({ ...stored, id: undefined }, { id: undefined, name: 'gitlab', uris: ['https://gitlab.com'], username: 'ken@example.test', password: 'add-Passw0rd-Zz1!', totp: 'JBSWY3DPEHPK3PXP', notes: 'use the work account\nlog in with the EU region' });
   assert.match(agent(['list']).stdout, /note: use the work account\n +note: log in with the EU region\n/);
@@ -380,6 +380,102 @@ test('add stores site, username, password, 2FA key and visible notes; the same n
   assert.equal(after.length, 1);
   assert.equal(after[0].username, 'ken2@example.test');
   assert.equal(after[0].totp, '');
+});
+
+// ---- add --for: the add command is the yes (Q915-Q920) -----------------------------------------------------------
+
+const ADD_PW = 'add-Passw0rd-Zz1!';
+const grantsOf = async () => Promise.all((await grantFiles()).filter((f) => /^G\d+\.json$/.test(f)).map((f) => readJson(path.join(lib.DIR.vault, 'grants', f))));
+const inVault = async (name) => JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.some((i) => i.name === name);
+
+test('add --for with 1 saves the login and makes a once yes for that folder: the next fill does not ask', async () => {
+  const folder = await repo('addonce');
+  const scope = await vault.scopeOf(folder);
+  const r = owner(['add', 'addonce-login', '--for', folder], `addonce.example.test\nu@example.test\n${ADD_PW}\n\n\n1\n`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.indexOf('Notes (visible') < r.stdout.indexOf(`Project  addonce  (${folder})`), 'the project and the length are asked last');
+  assert.ok(r.stdout.indexOf(`Project  addonce  (${folder})`) < r.stdout.indexOf('? 1 once  2 two hours  3 always'));
+  assert.match(r.stdout, /\+ Saved "addonce-login"\. addonce may use it once\.\n# Undo: sudo agent-vault revoke addonce-login\n$/);
+  assert.equal(await inVault('addonce-login'), true);
+  const g = (await grantsOf()).find((x) => x.login === 'addonce-login');
+  assert.ok(g);
+  assert.deepEqual({ kind: g.kind, key: g.project.key, name: g.project.name, folder: g.project.folder, via: g.via, request: g.request, allowedBy: typeof g.allowedBy, until: g.until },
+    { kind: 'once', key: scope.key, name: 'addonce', folder, via: 'add', request: undefined, allowedBy: 'string', until: undefined });
+  assert.equal(agent(fillArgs('addonce-login'), { cwd: folder }).status, 1, 'covered by the yes: goes on to look for a browser');
+  assert.equal(agent(fillArgs('addonce-login'), { cwd: await repo('addother') }).status, 3, 'another project still asks');
+  const entry = (await logLines()).find((e) => e.vault === 'allow' && e.via === 'add' && e.login === 'addonce-login');
+  assert.ok(entry && entry.grant === g.id && entry.kind === 'once' && entry.project === 'addonce');
+});
+
+test('add --for with n saves the login and makes no yes; the first fill asks', async () => {
+  const folder = await repo('addno');
+  const r = owner(['add', 'addno-login', '--for', folder], `addno.example.test\nu@example.test\n${ADD_PW}\n\n\nn\n`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /\+ Saved "addno-login"\. You said no: addno has no yes yet\. The first agent that needs it asks you \(allow\)\.\n$/);
+  assert.equal(await inVault('addno-login'), true);
+  assert.equal((await grantsOf()).some((g) => g.login === 'addno-login'), false);
+  assert.equal(agent(fillArgs('addno-login'), { cwd: folder }).status, 3);
+});
+
+test('add --for with a typed length asks the end-time confirm and writes until; always has no end', async () => {
+  const folder = await repo('addweek');
+  const before = Date.now();
+  const r = owner(['add', 'addweek-login', '--for', folder], `addweek.example.test\nu@example.test\n${ADD_PW}\n\n\n7d\nn\n3h\n\n`); // a no at the confirm asks the length again
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal((r.stdout.match(/Save this\? \[Y\/n\]/g) ?? []).length, 2, r.stdout);
+  assert.match(r.stdout, /Ends {2}\w{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+  const g = (await grantsOf()).find((x) => x.login === 'addweek-login');
+  assert.equal(g.kind, 'timed');
+  assert.ok(Math.abs(Date.parse(g.until) - (before + 3 * 3600e3)) < 15000, g.until);
+  assert.match(r.stdout, /\+ Saved "addweek-login"\. addweek may use it until /);
+
+  const forever = await repo('addforever');
+  const a = owner(['add', 'addforever-login', '--for', forever], `addforever.example.test\nu@example.test\n${ADD_PW}\n\n\n3\n`);
+  assert.match(a.stdout, /\+ Saved "addforever-login"\. addforever may use it\. No end time\.\n# Undo/);
+  assert.equal((await grantsOf()).find((x) => x.login === 'addforever-login').kind, 'always');
+});
+
+test('add --for a folder that does not exist fails before any question; nothing is saved', async () => {
+  const before = await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8');
+  const grantsBefore = (await grantFiles()).length;
+  const r = owner(['add', 'addmissing', '--for', path.join(dev, 'no-such-folder')], `x.example.test\nu\n${ADD_PW}\n\n\n1\n`);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /not a folder on this machine/);
+  assert.doesNotMatch(r.stdout, /Websites|Username|\? 1 once/);
+  assert.equal(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8'), before);
+  assert.equal((await grantFiles()).length, grantsBefore);
+});
+
+test('add without --for makes no yes at all', async () => {
+  const folder = await repo('addplain');
+  const before = (await grantFiles()).length;
+  const r = owner(['add', 'addplain-login'], `addplain.example.test\nu@example.test\n${ADD_PW}\n\n\n`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /\? 1 once/);
+  assert.equal((await grantFiles()).length, before);
+  assert.equal(agent(fillArgs('addplain-login'), { cwd: folder }).status, 3);
+});
+
+test('replacing a login keeps its live yeses; a waiting ask for it in that project is answered by the add', async () => {
+  const folder = await repo('addkeep');
+  const first = owner(['add', 'addkeep-login', '--for', folder], `addkeep.example.test\nu@example.test\n${ADD_PW}\n\n\n3\n`);
+  assert.equal(first.status, 0, first.stderr);
+  const replaced = owner(['add', 'addkeep-login'], `addkeep.example.test\nu2@example.test\n${ADD_PW}\n\n\ny\n`);
+  assert.match(replaced.stdout, /\+ Replaced "addkeep-login" in the Agents space\./);
+  assert.equal((await grantsOf()).filter((g) => g.login === 'addkeep-login').length, 1);
+  assert.equal(agent(fillArgs('addkeep-login'), { cwd: folder }).status, 1, 'the yes survived the replace');
+
+  const waiting = await repo('addwait');
+  assert.equal(owner(['add', 'addwait-login'], `addwait.example.test\nu@example.test\n${ADD_PW}\n\n\n`).status, 0);
+  const id = requestId(agent(fillArgs('addwait-login', 'chat-wait'), { cwd: waiting }));
+  const other = requestId(agent(fillArgs('addwait-login', 'chat-wait2'), { cwd: await repo('addwait2') }));
+  const r = owner(['add', 'addwait-login', '--for', waiting], `addwait.example.test\nu@example.test\n${ADD_PW}\n\n\ny\n2\n`);
+  assert.equal(r.status, 0, r.stderr);
+  const req = await readJson(path.join(lib.DIR.queue, `${id}.json`));
+  const g = (await grantsOf()).find((x) => x.login === 'addwait-login');
+  assert.deepEqual({ status: req.status, grant: req.grant }, { status: 'allowed', grant: g.id });
+  assert.equal((await readJson(path.join(lib.DIR.queue, `${other}.json`))).status, 'pending', 'another project keeps waiting');
+  assert.equal(agent(fillArgs('addwait-login', 'chat-wait'), { cwd: waiting }).status, 1);
 });
 
 test('add refuses an empty password and a 2FA key that is not base32, and saves nothing', async () => {

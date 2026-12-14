@@ -60,7 +60,7 @@ On a Mac usually run by the wizard: ~/git/agent-scripts/skills/agent-broker/scri
                                   this machine's key pair, the pinned host key and the target for the copy (opens no connection)
   sync-push [--all]               try the waiting copies now (--all: queue every key of every shared stack again first)
   pending | approve <id> | reject <id>               Supabase admin queries and login requests (R7) waiting for you
-  vault allow R<n> | revoke <name>|all [--project F] | add <name>
+  vault allow R<n> | revoke <name>|all [--project F] | add <name> [--site W]... [--for F]
                                   agent-vault: the owner's verbs (run them as \`sudo agent-vault ...\`, see the skill)
   log [lines]                     recent broker calls`;
 

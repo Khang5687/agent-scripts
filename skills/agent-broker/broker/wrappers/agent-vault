@@ -1,7 +1,7 @@
 #!/bin/bash
 # agent-vault: agents sign in to sites with logins from the owner's "Agents" vault, and never see a value.
 #   agents:  agent-vault list | fill <name> --port <browser debugging port> | grants
-#   owner:   sudo agent-vault allow R<n> | revoke <name>|all [--project <folder>] | add <name>
+#   owner:   sudo agent-vault allow R<n> | revoke <name>|all [--project <folder>] | add <name> [--site <web>]... [--for <folder>]
 # Agent verbs go through the agent broker (no password: the sudo rule of agent-broker, or the no-new-privileges shim
 # when one is first in PATH); the owner's verbs go through agent-broker-admin (the owner's password every time).
 # The caller's chat (PASEO_AGENT_ID) and, for the owner's verbs, the user name are passed as arguments, because sudo
@@ -25,7 +25,9 @@ agent-vault: logins for agents; no value is ever shown
   agent-vault grants                     live yeses, waiting requests, last uses   (--json for the control room)
   sudo agent-vault allow R<n>            owner: read a request, say once / always / a length (30m 3h 7d 1w)
   sudo agent-vault revoke <name>|all [--project <folder>]    owner: take yeses back now
-  agent-vault add <name> [--site <web>]  owner: add or replace a login (hidden typing; asks the owner's password)
+  sudo agent-vault add <name> [--site <web>]... [--for <folder>]
+                                         owner: add or replace a login (hidden typing). With --for, the last question
+                                         (once / two hours / always / n / a length) is that project's yes: no allow after
 EOF
 }
 

@@ -15,9 +15,13 @@ returned. Runs on the Omen (Linux); the Mac has no `agent-vault`.
    password / 2FA yes or no). Read the notes: Ken writes how to use the login there ("staging account only").
    Done when you have the login's name, or know it is missing.
 2. **Login missing**: suggest Ken add it. Give him the command as a numbered C-command in a bash block, with the name
-   you will use and every website the login is for, filled in, and say what it is for:
-   `sudo agent-vault add <name> --site <website> [--site <website>]`. Websites are not secret, so you fill them in;
-   he types username, password, 2FA key and notes himself at the prompts. Wait for him.
+   you will use, every website the login is for, and `--for` with the absolute path of your own project folder (the
+   folder you work in), filled in, and say what it is for:
+   `sudo agent-vault add <name> --site <website> [--site <website>] --for <your project folder>`. Websites are not
+   secret, so you fill them in; he types username, password, 2FA key and notes himself at the prompts. The last
+   question (once / two hours / always / n / a length) is his yes for your project, so no `allow` follows: tell him
+   that. If he answers `n` the login is saved without a yes and `fill` asks for one (step 5). Do the other parts of the
+   job meanwhile; come back to the login step after he says he ran it.
 3. **Website missing or wrong**: the login has no website, or the sign-in page is on a site the login does not list
    (`fill` says `wrong site`, or a second domain such as `forum.` or a regional site). Suggest the site:
    `agent-vault site <name> <website>`. It prints `sudo agent-vault allow R<n>` and exits 3: send that line to Ken as
@@ -27,8 +31,9 @@ returned. Runs on the Omen (Linux); the Mac has no `agent-vault`.
    login's port. Keep it open until `fill` answers.
 5. **Fill**: `agent-vault fill <name> --port <port>`. It prints only `ok: ...` or `failed: <step and reason>`.
    - **Exit 3 = not allowed yet**: it made request `R<n>` and printed `sudo agent-vault allow R<n>`. Send that exact
-     line to Ken as a C-command, wait, then run the same `fill` once more. Asking again while it waits only repeats
-     the same line, so do not loop.
+     line to Ken as a numbered question, so it shows in Paseo's Needs you. Do not sit idle: keep doing every other
+     part of the job, and run the same `fill` once more only after Ken says he ran it. Asking again while it waits
+     only repeats the same line, so do not loop.
    - **Failures name the step** (`captcha`, `SMS code`, `phone approval`, no 2FA key, wrong password, wrong site).
      Captchas, SMS codes and phone approvals need Ken: tell him which step. A wrong password is tried at most twice.
 6. **Check**: `agent-vault grants` shows live yeses, waiting requests and the last uses.
@@ -36,7 +41,8 @@ returned. Runs on the Omen (Linux); the Mac has no `agent-vault`.
 ## Rules
 
 - **A yes** covers one login in one project folder (all chats in it): once, two hours, always, or a length Ken types.
-  A `once` is spent as soon as the page is accepted, even if sign-in then fails.
+  A `once` is spent as soon as the page is accepted, even if sign-in then fails. Ken's answer to the last question of
+  `add ... --for <folder>` is that yes too; `allow` is for a later ask (a login already saved, or a yes that ran out).
 - Reach logins only through `agent-vault`. The Bitwarden app, `bw`, the vault files, the browser's saved passwords and
   the page's fields after `fill` stay closed. `add`, `allow`, `revoke` are Ken's commands.
 - **Guard, not wall**: the site check stops accidents (wrong page, redirect, typo, value in output). It does not stop
