@@ -1,6 +1,6 @@
 ---
 name: agent-broker
-description: "Use for Netlify, Vercel, Supabase or Apify work (deploys, logs, SQL, migrations, actors), API tokens or .env secrets, Docker Compose secrets on a Linux homelab, or adding a project/account. Website logins: the agent-vault skill."
+description: "Use for Netlify, Vercel, Supabase, Apify, Cloudflare (wrangler) or ElevenLabs work (deploys, logs, SQL, migrations, actors, Workers/Pages, text to speech), API tokens or .env secrets, Docker Compose secrets on a Linux homelab, or adding a project/account. Website logins: the agent-vault skill."
 ---
 
 # Agent broker
@@ -35,13 +35,25 @@ agent-broker <service> <action> [options]
   not offer `--prune` (it deletes the project's other functions: the owner's to run) or `--project-ref`. Secrets for
   functions are not set by the broker. Any other write is `admin-query "..."`, which waits: ask the owner to run
   `agent-broker-admin approve <id>`, then `agent-broker result <id>`.
-- **Copies**: deploys and pushes (netlify, vercel, apify) copy the whole project folder, git-ignored files included
+- **Copies**: deploys and pushes (netlify, vercel, apify, cloudflare) copy the whole project folder, git-ignored files included
   (build output is often ignored), so a big ignored folder (test runs, APKs) makes them slow. The broker user reads
   your folders through your group: a worktree inside a private folder (`mktemp -d`, mode 700) is refused; use
   `mkdir` or `chmod 750`.
 - **Apify**: `push [--dir <actor folder>]`, `info|builds|runs <actor>`, `logs <run-id>`, `call <actor> --input-file F`,
   `pull <actor> | tar -x`.
-- **Plain CLIs** (`netlify`, `supabase`, `apify`, `vercel`) do local work only (`netlify dev`, `supabase start`,
+- **Cloudflare** (wrangler; needs `CLOUDFLARE_API_TOKEN` in the stack and `--cloudflare-account ID` on the project):
+  build first, then `cloudflare deploy [--env E] [--config F] [--dry-run]` (Workers; `wrangler.jsonc|json|toml` in the
+  folder), `deployments [--env E]`, and for Pages `pages-deploy --dir <built folder> [--branch B]` /
+  `pages-deployments` (the Pages project is the project's pin, `--cloudflare-pages NAME`). wrangler runs in the sandbox
+  with a throwaway HOME. The broker refuses a config that names another `account_id` or has a `[build]` section
+  (wrangler would run that command with the token present: build yourself, then deploy). That is accident
+  prevention: the token decides what a deploy can reach, so give the owner a token scoped to what the project needs.
+  Not offered: `login`, `secret`, `kv`, `r2`, `d1`, `--var`, `--route`, `--name`; those are the owner's.
+- **ElevenLabs** (needs `ELEVENLABS_API_KEY` in the stack and `--elevenlabs` on the project; plain REST calls, no CLI):
+  `voices`, `usage` (characters used / limit), and `tts <voice-id> (--text T | --text-file F) [--model M] [--format F] > out.mp3`
+  (audio on stdout, so redirect it; the text file is read from your project; up to 20000 characters). `tts` spends the
+  owner's characters: run it only when asked.
+- **Plain CLIs** (`netlify`, `supabase`, `apify`, `vercel`, `wrangler`) do local work only (`netlify dev`, `supabase start`,
   `vercel build`); account commands stop with a pointer here. For owner manual CLI work with personal global logins,
   pass `--global` (e.g. `netlify deploy --global`) or set `export AGENT_BROKER_BYPASS=1`.
 - **Scripts that need a token while running** (nightly jobs, backups) run on GitHub Actions: `gh workflow run ...`.
@@ -105,6 +117,7 @@ named `global` exists, omitting `--stack` defaults to `global`. In the project f
 ```sh
 agent-broker init [--stack <name>] --list    # the stack's sites / databases, and which are free
 agent-broker init [--stack <name>] [--netlify-site ID | --netlify-new NAME] [--supabase-ref REF] [--apify]
+                  [--cloudflare-account ID [--cloudflare-pages NAME]] [--elevenlabs]
 agent-broker attach --supabase-ref REF       # later: add a service the project does not have yet
 ```
 
@@ -136,7 +149,7 @@ the Linux install command below.
 
 ## Linux (homelab)
 
-The cloud actions above (`netlify`, `vercel`, `supabase`, `apify`), `init`, `whoami` and `compose` all run on Linux. The
+The cloud actions above (`netlify`, `vercel`, `supabase`, `apify`, `cloudflare`, `elevenlabs`), `init`, `whoami` and `compose` all run on Linux. The
 cloud CLIs run in a bwrap sandbox that cannot read the broker's folders; without the owner's AppArmor file (Owner
 section, step 2) a cloud action stops with one line that names the fix. The broker's home is `/home/_deployer`, its
 copy `/opt/agent-broker`; the CLI guard goes first in `PATH` through the owner's `.profile`, `.bashrc` (top of the file)
@@ -219,7 +232,13 @@ Each `agent-broker-admin` call asks your password.
    `agent-broker-admin set <name> KEY`), and `chmod 640 .env`.
    A stack with cloud tokens (the wizard is macOS-only): `agent-broker-admin apply --stack <name> --new-stack </dev/null`,
    then `agent-broker-admin set-stack <name> SUPABASE_ACCESS_TOKEN` (or `NETLIFY_AUTH_TOKEN`, `VERCEL_TOKEN`,
-   `APIFY_TOKEN`, `CLOUDFLARE_API_TOKEN` for account MCP servers; typed hidden).
+   `APIFY_TOKEN`, `CLOUDFLARE_API_TOKEN`, `ELEVENLABS_API_KEY`; typed hidden; the wizard does not know the last two).
+   Cloudflare and ElevenLabs keys are checked when stored: the Cloudflare token must be able to list its accounts
+   (Account Settings: Read, or a user token), the ElevenLabs key must be allowed to read the user. A project then pins
+   its account: `agent-broker-admin apply --project <name> --cloudflare-account <32-hex id> [--cloudflare-pages <name>]`
+   or `--elevenlabs`, or an agent runs `agent-broker init` / `attach` with the same options (the stack must hold the key).
+   Wrangler is a new pinned CLI (`broker/package.json`): going live needs the install run again (the Linux command
+   in this section), which also links `wrangler` into the CLI guard.
 4. Key files into a group: `agent-broker-admin import-files <group> KEY=<file> ...` (one password; the files stay, delete
    them once the service works). Add the grant with `apply --group <group> --grant-file <unit>:<file>=KEY` (or
    `--grant-env`, `--grant-root`, `--grant-root-write`, `--grant-omp`).

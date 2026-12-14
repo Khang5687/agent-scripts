@@ -28,7 +28,8 @@ On a Mac usually run by the wizard: ~/git/agent-scripts/skills/agent-broker/scri
      --stack NAME [--new-stack] [--stack-note T] [--stack-from-project P]   account stack (tokens: stack:KEY lines)
      --project NAME [--new-project] [--note T]                              project (uses --stack when given)
      --path DIR | --add-path DIR | --remove-path DIR                        its folders
-     --netlify-site ID | --netlify-new NAME [--netlify-team T] | --supabase-ref REF | --apify
+     --netlify-site ID | --netlify-new NAME [--netlify-team T] | --supabase-ref REF | --apify | --elevenlabs
+     --cloudflare-account ID [--cloudflare-pages NAME]
      --vercel-org ID --vercel-project ID | --remove-service SERVICE
      --group NAME [--new-group]     a group: secrets for a service or program (values: group:KEY=VALUE lines).
         A grant is replaced as a whole by the unit / root / omp it names:
@@ -181,7 +182,7 @@ async function apply(args) {
     stack: 'string', 'new-stack': 'bool', 'stack-note': 'string', 'stack-from-project': 'string',
     project: 'string', 'new-project': 'bool', note: 'string', path: 'string', 'add-path': 'list', 'remove-path': 'list',
     'netlify-site': 'string', 'netlify-new': 'string', 'netlify-team': 'string',
-    'supabase-ref': 'string', apify: 'bool',
+    'supabase-ref': 'string', apify: 'bool', 'cloudflare-account': 'string', 'cloudflare-pages': 'string', elevenlabs: 'bool',
     'vercel-org': 'string', 'vercel-project': 'string', 'remove-service': 'list',
     group: 'string', 'new-group': 'bool', 'grant-file': 'list', 'grant-env': 'list', optional: 'list',
     'grant-root': 'list', 'grant-root-write': 'list', 'grant-omp': 'list', 'omp-exe': 'string', 'omp-cgroup': 'string', 'omp-name': 'list',
@@ -278,6 +279,12 @@ async function apply(args) {
       project.vercel = { org_id: id(opts['vercel-org'], 'Vercel org id'), project_id: id(opts['vercel-project'], 'Vercel project id') };
     }
     if (opts.apify) project.apify ??= {};
+    if (opts.elevenlabs) project.elevenlabs ??= {};
+    if (opts['cloudflare-account'] || opts['cloudflare-pages']) {
+      const account = opts['cloudflare-account'] ?? project.cloudflare?.account_id ?? fail('--cloudflare-pages needs --cloudflare-account');
+      project.cloudflare = { ...(project.cloudflare?.account_id === account ? project.cloudflare : {}), account_id: id(account, 'Cloudflare account id') };
+      if (opts['cloudflare-pages']) project.cloudflare.pages_project = id(opts['cloudflare-pages'], 'Cloudflare Pages project name');
+    }
     for (const s of opts['remove-service'] ?? []) { if (!SERVICES.includes(s)) fail(`unknown service ${s}`); delete project[s]; }
     if (project.stack && !(await exists(listStacks, project.stack)) && project.stack !== opts.stack) fail(`project uses unknown stack ${project.stack}`);
     if (!skipVerify) {
@@ -285,7 +292,7 @@ async function apply(args) {
       for (const [s, n] of Object.entries(names)) project[s] = { ...project[s], ...n };
       if (unverified.length) summary.push(`project ${opts.project}: ${unverified.join(', ')} not checked yet (no token): add it with the wizard`);
     }
-    const pins = SERVICES.filter((s) => project[s]).map((s) => `${s} ${project[s].site_name ?? project[s].name ?? project[s].site_id ?? project[s].project_ref ?? ''}`.trim());
+    const pins = SERVICES.filter((s) => project[s]).map((s) => `${s} ${project[s].site_name ?? project[s].name ?? project[s].site_id ?? project[s].project_ref ?? project[s].account_name ?? project[s].account_id ?? ''}`.trim());
     summary.push(`project ${opts.project}: stack ${project.stack ?? '(none)'}; folders ${project.paths.join(', ')}; ${pins.join('; ') || 'no services'}`);
     if (Object.keys(values.project).length) summary.push(`project ${opts.project}: stored ${Object.keys(values.project).join(', ')}`);
   } else if (Object.keys(values.project).length) fail('project:KEY values need --project NAME');

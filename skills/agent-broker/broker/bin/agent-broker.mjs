@@ -1,5 +1,5 @@
 #!/opt/agent-broker/node/bin/node
-// agent-broker: the only way agents use Netlify, Vercel, Supabase and Apify accounts on this machine (Mac or Linux).
+// agent-broker: the only way agents use Netlify, Vercel, Supabase, Apify, Cloudflare and ElevenLabs accounts on this machine (Mac or Linux).
 // Runs as _deployer through `sudo -n -u _deployer` (wrapper /usr/local/bin/agent-broker). The folder the agent runs
 // in decides the project; the project decides its account stack and the one site / database it may touch. Agents
 // never name an account, a site or a database. Output has secrets removed.
@@ -50,6 +50,7 @@ New project (a folder not registered yet; the user names the stack; stacks come 
   agent-broker init --stack S [--name N] [--here]        register this git repo (--here: this exact folder), then
          [--netlify-site ID | --netlify-new NAME]        write the AGENTS.md block (--no-agents-md: skip it)
          [--supabase-ref REF [--no-reader]] [--vercel-project ID] [--apify] [--no-agents-md]
+         [--cloudflare-account ID [--cloudflare-pages NAME]] [--elevenlabs]
   agent-broker attach [same service options]             add a service the project does not use yet
   agent-broker agents-md [--write]                       the AGENTS.md block (--write: into AGENTS.md / CLAUDE.md)
   A new Supabase project costs money: ask the user to create it on supabase.com, then attach --supabase-ref.
@@ -73,6 +74,14 @@ apify    push [--dir D] [--force] [--version V] [--build-tag T]
          pull <actor>                                   actor source as a tar stream on stdout
          info <actor> | builds <actor> | build-log <build-id> | runs <actor> | run-info <run-id> | logs <run-id>
          call <actor> [--input-file F | --input JSON] [--build B] [--memory MB] [--timeout S]
+cloudflare deploy [--env E] [--config F] [--dry-run]    \`wrangler deploy\` for the project's pinned account (Workers); a config
+                                                        that names another account or has a [build] command is refused
+         deployments [--env E] [--config F]
+         pages-deploy --dir D [--branch B]              \`wrangler pages deploy\` of a built folder to the pinned Pages project
+         pages-deployments
+elevenlabs voices | usage                               voices of the account; characters used / limit
+         tts <voice-id> (--text T | --text-file F) [--model M] [--format F] > out.mp3
+                                                        text to speech (spends characters); audio on stdout
 compose  [-f F] [--profile P] [--dry-run] <command> [args]
                                                         Linux: \`docker compose\` in the project's own folder with
                                                         its stored values. Commands: ${COMPOSE_COMMAND_NAMES.join(', ')}
@@ -87,7 +96,10 @@ const checkActor = (v) => (ACTOR.test(v ?? '') ? v : fail(`invalid actor: ${v ??
 const none = (rest) => { if (rest.length) fail(`unexpected arguments: ${rest.join(' ')}`); };
 const json = (v) => process.stdout.write(`${JSON.stringify(v, null, 2)}\n`);
 
-const KEY_FOR = { netlify: 'NETLIFY_AUTH_TOKEN', vercel: 'VERCEL_TOKEN', supabase: 'SUPABASE_ACCESS_TOKEN', apify: 'APIFY_TOKEN' };
+const KEY_FOR = {
+  netlify: 'NETLIFY_AUTH_TOKEN', vercel: 'VERCEL_TOKEN', supabase: 'SUPABASE_ACCESS_TOKEN', apify: 'APIFY_TOKEN',
+  cloudflare: 'CLOUDFLARE_API_TOKEN', elevenlabs: 'ELEVENLABS_API_KEY',
+};
 
 /** P = { name, project, root } from resolveProject. */
 async function context(P, service, needs) {
@@ -440,6 +452,150 @@ const apify = {
   },
 };
 
+// ---- Cloudflare (wrangler) ---------------------------------------------------------------------------------------
+
+const WRANGLER_CONFIGS = ['wrangler.jsonc', 'wrangler.json', 'wrangler.toml'];
+const ENV_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/;
+const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$/;
+const checkEnvName = (v) => (ENV_NAME.test(v ?? '') ? v : fail(`invalid environment name: ${v ?? '(missing)'}`));
+
+// wrangler runs with a throwaway HOME (it writes its logs and caches there), removed when it exits. The token and the
+// pinned account id arrive as CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID.
+async function wranglerRun(ctx, args, cwd) {
+  if (!ctx.config.account_id) fail('this project has no Cloudflare account pinned: the owner adds it (agent-broker-admin apply --cloudflare-account ID)');
+  const home = await scratch();
+  try {
+    const env = {
+      HOME: home, CLOUDFLARE_API_TOKEN: ctx.secrets.CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID: ctx.config.account_id,
+      WRANGLER_SEND_METRICS: 'false', WRANGLER_HIDE_BANNER: 'true', DO_NOT_TRACK: '1',
+    };
+    return await run('wrangler', args, { cwd, env, scrub: ctx.scrub, allow: [home] });
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+}
+
+/**
+ * wrangler reads the project's own config, and the agents write it. Refused here (the copy's files, before wrangler starts):
+ * an `account_id` other than the pinned one (a config account wins over CLOUDFLARE_ACCOUNT_ID), and a `[build]` command
+ * (wrangler would run it with the token in its environment: build first, then deploy). Accident prevention, not a wall:
+ * the token itself is the limit of what a deploy can reach.
+ */
+async function wranglerConfigCheck(dir, ctx, config) {
+  for (const f of config ? [config] : WRANGLER_CONFIGS) {
+    const text = await fs.readFile(path.join(dir, f), 'utf8').catch(() => null);
+    if (text === null) continue;
+    for (const m of text.matchAll(/^\s*"?account_id"?\s*[:=]\s*"([^"]*)"/gm)) {
+      if (m[1] !== ctx.config.account_id) fail(`${f} names a Cloudflare account other than this project's: remove account_id from it (the folder picks the account)`);
+    }
+    if (/^\s*\[(?:env\.[\w-]+\.)?build\]/m.test(text) || /^\s*build\s*=\s*\{/m.test(text) || /"build"\s*:\s*\{/.test(text)) {
+      fail(`${f} has a build section: wrangler would run its command with the token present. Build first (for example npm run build), remove the section, then deploy`);
+    }
+  }
+}
+
+/** --env and --config as wrangler takes them; the folder is the work copy. */
+function wranglerOpts(opts) {
+  return [...(opts.env === undefined ? [] : [`--env=${checkEnvName(opts.env)}`]), ...(opts.config === undefined ? [] : [`--config=${checkRelative(opts.config, '--config')}`])];
+}
+
+const CF_OPTS = { env: 'string', config: 'string' };
+
+// Not offered: login/logout/whoami (account commands), secret/kv/r2/d1/queues ... (the owner's), --var/--define/--route/--name
+// (the config and the folder decide), --keep-vars=false (would delete the dashboard's variables).
+const cloudflare = {
+  async deploy(P, args) {
+    const { opts, positional } = parseArgs(args, { ...CF_OPTS, 'dry-run': 'bool' });
+    none(positional);
+    const ctx = await context(P, 'cloudflare', ['CLOUDFLARE_API_TOKEN']);
+    const cli = ['deploy', ...wranglerOpts(opts), ...(opts['dry-run'] ? ['--dry-run'] : [])];
+    const work = await workCopy(P, ctx);
+    await wranglerConfigCheck(work, ctx, opts.config && checkRelative(opts.config, '--config'));
+    return wranglerRun(ctx, cli, work);
+  },
+  async deployments(P, args) {
+    const { opts, positional } = parseArgs(args, CF_OPTS);
+    none(positional);
+    const ctx = await context(P, 'cloudflare', ['CLOUDFLARE_API_TOKEN']);
+    const work = await workCopy(P, ctx);
+    await wranglerConfigCheck(work, ctx, opts.config && checkRelative(opts.config, '--config'));
+    return wranglerRun(ctx, ['deployments', 'list', ...wranglerOpts(opts)], work);
+  },
+  async 'pages-deploy'(P, args) {
+    const { opts, positional } = parseArgs(args, { dir: 'string', branch: 'string' });
+    none(positional);
+    if (opts.dir === undefined) fail('give the built folder: agent-broker cloudflare pages-deploy --dir <folder>');
+    const ctx = await context(P, 'cloudflare', ['CLOUDFLARE_API_TOKEN']);
+    if (!ctx.config.pages_project) fail('this project has no Cloudflare Pages project pinned: the owner adds it (agent-broker-admin apply --cloudflare-pages NAME)');
+    const work = await workCopy(P, ctx);
+    await wranglerConfigCheck(work, ctx);
+    const cli = ['pages', 'deploy', path.join(work, checkRelative(opts.dir, '--dir')), '--project-name', ctx.config.pages_project, '--commit-dirty=true'];
+    if (opts.branch !== undefined) cli.push(`--branch=${BRANCH.test(opts.branch) ? opts.branch : fail(`invalid branch: ${opts.branch}`)}`);
+    return wranglerRun(ctx, cli, work);
+  },
+  async 'pages-deployments'(P, args) {
+    none(args);
+    const ctx = await context(P, 'cloudflare', ['CLOUDFLARE_API_TOKEN']);
+    if (!ctx.config.pages_project) fail('this project has no Cloudflare Pages project pinned: the owner adds it (agent-broker-admin apply --cloudflare-pages NAME)');
+    return wranglerRun(ctx, ['pages', 'deployment', 'list', '--project-name', ctx.config.pages_project], await scratch());
+  },
+};
+
+// ---- ElevenLabs (REST; no CLI) -----------------------------------------------------------------------------------
+
+// AGENT_BROKER_ELEVENLABS_URL: tests only (a local stand-in server); ignored unless AGENT_BROKER_DEV_ROOT is set, which the installed broker refuses.
+const ELEVEN_API = (process.env.AGENT_BROKER_DEV_ROOT && process.env.AGENT_BROKER_ELEVENLABS_URL) || 'https://api.elevenlabs.io/v1';
+const MODEL_ID = /^[a-z0-9_]{1,60}$/;
+const AUDIO_FORMAT = /^[a-z0-9_]{3,30}$/;
+const TTS_MAX_CHARS = 20000;
+
+async function elevenCall(ctx, route, init = {}) {
+  const res = await netFetch(`${ELEVEN_API}${route}`, {
+    ...init, headers: { 'xi-api-key': ctx.secrets.ELEVENLABS_API_KEY, ...init.headers }, signal: AbortSignal.timeout(120000),
+  });
+  if (!res.ok) fail(`ElevenLabs API ${res.status}: ${ctx.scrub(await res.text()).slice(0, 500)}`);
+  return res;
+}
+
+const elevenlabs = {
+  async voices(P, args) {
+    none(args);
+    const ctx = await context(P, 'elevenlabs', ['ELEVENLABS_API_KEY']);
+    const { voices } = await (await elevenCall(ctx, '/voices')).json();
+    json((voices ?? []).map((v) => ({ id: v.voice_id, name: v.name, category: v.category, description: v.description })));
+    return 0;
+  },
+  async usage(P, args) {
+    none(args);
+    const ctx = await context(P, 'elevenlabs', ['ELEVENLABS_API_KEY']);
+    const s = await (await elevenCall(ctx, '/user/subscription')).json();
+    json({ tier: s.tier, status: s.status, characters_used: s.character_count, character_limit: s.character_limit,
+      resets_at: s.next_character_count_reset_unix ? new Date(s.next_character_count_reset_unix * 1000).toISOString() : null });
+    return 0;
+  },
+  // Spends the account's characters. The audio goes to stdout (binary): redirect it into a file.
+  async tts(P, args) {
+    const { opts, positional: [voice, ...rest] } = parseArgs(args, { text: 'string', 'text-file': 'string', model: 'string', format: 'string' });
+    none(rest);
+    if ((opts.text === undefined) === (opts['text-file'] === undefined)) fail('give the text: --text "..." or --text-file <file in the project>');
+    if (opts.model !== undefined && !MODEL_ID.test(opts.model)) fail(`invalid model: ${opts.model}`);
+    if (opts.format !== undefined && !AUDIO_FORMAT.test(opts.format)) fail(`invalid format: ${opts.format}`);
+    if (process.stdout.isTTY) fail('the audio is binary: redirect it, for example  agent-broker elevenlabs tts <voice-id> --text "Hi" > out.mp3');
+    const ctx = await context(P, 'elevenlabs', ['ELEVENLABS_API_KEY']);
+    const text = opts.text ?? await fs.readFile(path.join(await workCopy(P, ctx), checkRelative(opts['text-file'], '--text-file')), 'utf8').catch(() => fail(`cannot read ${opts['text-file']} in the project`));
+    if (!text.trim() || text.length > TTS_MAX_CHARS) fail(`the text must be 1 to ${TTS_MAX_CHARS} characters (it is ${text.trim() ? text.length : 0})`);
+    const q = opts.format ? `?output_format=${opts.format}` : '';
+    const res = await elevenCall(ctx, `/text-to-speech/${encodeURIComponent(checkId(voice, 'voice id'))}${q}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, ...(opts.model ? { model_id: opts.model } : {}) }),
+    });
+    const audio = Buffer.from(await res.arrayBuffer());
+    assertNoSecret(audio, ctx.values, 'the audio');
+    await new Promise((resolve, reject) => process.stdout.write(audio, (e) => (e ? reject(e) : resolve())));
+    return 0;
+  },
+};
+
 // ---- Docker Compose (Linux broker) -------------------------------------------------------------------------------
 
 // Options accepted before the compose command. Not offered: --env-file, --project-directory, -p / --project-name (the
@@ -522,7 +678,7 @@ async function composeProblems(P, opts, command, secrets) {
   return [...problems, ...(await configProblems(config, { home: HOME, cwd: P.root, otherValues }))];
 }
 
-const ACTIONS = { netlify, vercel, supabase, apify };
+const ACTIONS = { netlify, vercel, supabase, apify, cloudflare, elevenlabs };
 
 // ---- Overview commands (no secrets, only names) --------------------------------------------------------------
 
@@ -582,6 +738,7 @@ async function result(id) {
 const SETUP_OPTS = {
   stack: 'string', name: 'string', here: 'bool', list: 'bool', 'netlify-site': 'string', 'netlify-new': 'string',
   'netlify-team': 'string', 'supabase-ref': 'string', 'no-reader': 'bool', 'vercel-project': 'string', apify: 'bool',
+  'cloudflare-account': 'string', 'cloudflare-pages': 'string', elevenlabs: 'bool',
   'no-agents-md': 'bool', // read by the wrapper: init then leaves AGENTS.md alone
 };
 const skipVerify = () => Boolean(process.env.AGENT_BROKER_DEV_ROOT) && process.env.AGENT_BROKER_SKIP_VERIFY === '1'; // tests only
@@ -602,7 +759,11 @@ async function pinOwner(service, field, value, except) {
  */
 async function addServices(project, name, opts, tokens, stackName) {
   const values = {};
-  const wants = { netlify: opts['netlify-site'] || opts['netlify-new'], supabase: opts['supabase-ref'], vercel: opts['vercel-project'], apify: opts.apify };
+  const wants = {
+    netlify: opts['netlify-site'] || opts['netlify-new'], supabase: opts['supabase-ref'], vercel: opts['vercel-project'], apify: opts.apify,
+    cloudflare: opts['cloudflare-account'] || opts['cloudflare-pages'], elevenlabs: opts.elevenlabs,
+  };
+  if (opts['cloudflare-pages'] && !opts['cloudflare-account']) fail('--cloudflare-pages needs --cloudflare-account');
   if (opts['netlify-site'] && opts['netlify-new']) fail('give --netlify-site or --netlify-new, not both');
   for (const [s, want] of Object.entries(wants)) {
     if (!want) continue;
@@ -633,6 +794,13 @@ async function addServices(project, name, opts, tokens, stackName) {
     project.vercel = { org_id: org ?? 'team_test', project_id: id };
   }
   if (wants.apify) project.apify = {};
+  if (wants.cloudflare) {
+    const pages = opts['cloudflare-pages'] && idArg(opts['cloudflare-pages'], 'Cloudflare Pages project name');
+    const owner = pages && await pinOwner('cloudflare', 'pages_project', pages, name);
+    if (owner) fail(`Cloudflare Pages project ${pages} already belongs to project ${owner}`);
+    project.cloudflare = { account_id: idArg(opts['cloudflare-account'], 'Cloudflare account id'), ...(pages ? { pages_project: pages } : {}) };
+  }
+  if (wants.elevenlabs) project.elevenlabs = {};
 
   if (!skipVerify()) {
     const check = { ...project, netlify: project.netlify?.site_id ? project.netlify : undefined };
@@ -717,6 +885,8 @@ async function attach(cwd, args) {
 // Shared by both blocks; the wizard (scripts/wizard.sh, "AGENTS.md text") carries the same lines.
 const NETLIFY_DEPLOY_LINE = 'Deploy: build, then `agent-broker netlify deploy --message "..."` (draft; the folder comes from netlify.toml `publish`, or add `--dir <folder>`). `--prod` only when the owner asks.';
 const APIFY_LINE = 'Apify: `agent-broker apify push [--dir <actor folder>]`, `runs <actor>`, `logs <run-id>`.';
+const CLOUDFLARE_LINE = 'Cloudflare: build first, then `agent-broker cloudflare deploy [--env E] [--dry-run]` (Workers) or `agent-broker cloudflare pages-deploy --dir <built folder>`; `deployments` lists them.';
+const ELEVENLABS_LINE = 'ElevenLabs: `agent-broker elevenlabs voices`, `usage`, `tts <voice-id> --text "..." > out.mp3` (spends characters: only when asked).';
 const COMPOSE_LINE = 'Docker Compose: `agent-broker compose <command>` in the stack folder instead of `docker compose`; the broker adds the stored secrets (the folder\'s `.env` keeps only non-secret settings).';
 
 /** Generic, project-agnostic block for a stack. Drop into AGENTS.md / CLAUDE.md of any repo using this stack. */
@@ -730,7 +900,7 @@ async function stackAgentsBlock(stackName) {
     `This project uses account stack \`${stackName}\`.`,
     'Use `agent-broker` from inside this repository. The stack picks your account.',
     'Never name an account, site id or project ref; never read tokens or `.env` secrets.',
-    'The plain `netlify`/`supabase`/`apify`/`vercel` commands do local work only.',
+    'The plain `netlify`/`supabase`/`apify`/`vercel`/`wrangler` commands do local work only.',
     '',
     '- Check stack info: `agent-broker whoami`. All actions: `agent-broker help`.',
   ];
@@ -746,6 +916,8 @@ async function stackAgentsBlock(stackName) {
   if (secrets.APIFY_TOKEN) {
     lines.push(`- ${APIFY_LINE}`);
   }
+  if (secrets.CLOUDFLARE_API_TOKEN) lines.push(`- ${CLOUDFLARE_LINE}`);
+  if (secrets.ELEVENLABS_API_KEY) lines.push(`- ${ELEVENLABS_LINE}`);
   if (LINUX) lines.push(`- ${COMPOSE_LINE}`);
   lines.push('- Needs a site or database not attached yet: `agent-broker attach ...` (see `agent-broker help`).');
   lines.push('- A missing token: stop and ask the owner to run the agent-broker wizard.');
@@ -755,7 +927,10 @@ async function stackAgentsBlock(stackName) {
 
 /** Project-specific fallback block (legacy). */
 function agentsBlock(name, project, stack) {
-  const label = { netlify: (c) => c.site_name ?? c.site_id, supabase: (c) => c.name ?? c.project_ref, vercel: (c) => c.name ?? c.project_id, apify: () => 'actors' };
+  const label = {
+    netlify: (c) => c.site_name ?? c.site_id, supabase: (c) => c.name ?? c.project_ref, vercel: (c) => c.name ?? c.project_id, apify: () => 'actors',
+    cloudflare: (c) => c.account_name ?? c.account_id, elevenlabs: () => 'voices',
+  };
   const uses = SERVICES.filter((s) => project[s]).map((s) => `${s} ${label[s](project[s])}`).join(', ');
   const lines = [
     '<!-- agent-broker:start -->',
@@ -763,7 +938,7 @@ function agentsBlock(name, project, stack) {
     '',
     `This folder is broker project \`${name}\`${stack ? ` on account stack \`${stack}\`` : ''}${uses ? ` (${uses})` : ''}.`,
     'Use `agent-broker` from inside this folder: the folder picks the account. Never name an account, site id or',
-    'project ref; never read tokens or `.env` secrets. The plain `netlify`/`supabase`/`apify`/`vercel` commands do local',
+    'project ref; never read tokens or `.env` secrets. The plain `netlify`/`supabase`/`apify`/`vercel`/`wrangler` commands do local',
     'work only.',
     '',
     '- Check: `agent-broker whoami`. All actions: `agent-broker help`.',
@@ -772,6 +947,8 @@ function agentsBlock(name, project, stack) {
   if (project.vercel) lines.push('- Deploy: `agent-broker vercel settings > .vercel/project.json`, `vercel build`, `agent-broker vercel deploy`.');
   if (project.supabase) lines.push('- Database: `agent-broker supabase query "select ..."` (read-only). Changes: `agent-broker supabase migrate --dry-run`, then without; anything else: `agent-broker supabase admin-query "..."` (the owner approves).');
   if (project.apify) lines.push(`- ${APIFY_LINE}`);
+  if (project.cloudflare) lines.push(`- ${CLOUDFLARE_LINE}`);
+  if (project.elevenlabs) lines.push(`- ${ELEVENLABS_LINE}`);
   lines.push('- Needs a site or database it does not have yet: `agent-broker attach ...` (see `agent-broker help`).');
   if (LINUX) lines.push(`- ${COMPOSE_LINE}`);
   lines.push('- A missing token: stop and ask the owner to run the agent-broker wizard.');
@@ -1095,9 +1272,9 @@ async function main(argv) {
   if (service === 'agents-md') return agentsMd(cwd, after);
   if (service === 'compose') return compose(cwd, after);
   // (cloud actions run their CLI in the sandbox on both systems; on Linux that is bwrap, checked before any token is loaded)
-  const actions = ACTIONS[service] ?? fail(`unknown service: ${service} (netlify, vercel, supabase, apify, compose). See: agent-broker help`);
+  const actions = ACTIONS[service] ?? fail(`unknown service: ${service} (netlify, vercel, supabase, apify, cloudflare, elevenlabs, compose). See: agent-broker help`);
   const fn = Object.hasOwn(actions, action ?? '') ? actions[action] : fail(`${service} has no action "${action ?? ''}". Allowed: ${Object.keys(actions).join(', ')}`);
-  sandboxReady();
+  if (service !== 'elevenlabs') sandboxReady(); // ElevenLabs is plain REST calls: no CLI to sandbox
   const { explicit, explicitStack, rest } = takeFlags(args);
   const P = await resolveProject(cwd, explicit, explicitStack);
   // Old form `agent-broker netlify deploy <project>` (blob store names may look like project names: not checked).

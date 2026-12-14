@@ -44,10 +44,11 @@ export const DIR = {
 };
 
 /** Account tokens live in the stack; a project value of the same name overrides it (e.g. a project-scoped token). */
-// CLOUDFLARE_API_TOKEN: stored per stack for account MCP servers (mcp-catalog.json `cloudflare-api`); handed out only by
-// `agent-broker mcp-header`, to a project the owner said yes to (mcp-account.mjs).
-export const ACCOUNT_KEYS = ['NETLIFY_AUTH_TOKEN', 'SUPABASE_ACCESS_TOKEN', 'APIFY_TOKEN', 'VERCEL_TOKEN', 'CLOUDFLARE_API_TOKEN'];
-export const SERVICES = ['netlify', 'vercel', 'supabase', 'apify'];
+// CLOUDFLARE_API_TOKEN: the `cloudflare` actions (wrangler) and, per stack, account MCP servers (mcp-catalog.json
+// `cloudflare-api`; served only by `agent-broker mcp-header`, to a project the owner said yes to, mcp-account.mjs).
+// ELEVENLABS_API_KEY: the `elevenlabs` actions (REST calls; no CLI).
+export const ACCOUNT_KEYS = ['NETLIFY_AUTH_TOKEN', 'SUPABASE_ACCESS_TOKEN', 'APIFY_TOKEN', 'VERCEL_TOKEN', 'CLOUDFLARE_API_TOKEN', 'ELEVENLABS_API_KEY'];
+export const SERVICES = ['netlify', 'vercel', 'supabase', 'apify', 'cloudflare', 'elevenlabs'];
 export const CA_FILE = path.join(path.dirname(new URL(import.meta.url).pathname), 'supabase-ca.pem');
 const TOOL_PATH = DEV
   ? process.env.PATH
@@ -122,7 +123,7 @@ async function listNames(dir) {
 // netlify.toml and went stale (a static export deployed its old .next folder). The CLIs read the project's own config.
 const DROPPED = { netlify: ['dir'], apify: ['dir'] };
 
-/** A project: { stack?, paths: [realpath...], netlify?, vercel?, supabase?, apify?, note? }. */
+/** A project: { stack?, paths: [realpath...], netlify?, vercel?, supabase?, apify?, cloudflare?, elevenlabs?, note? }. */
 export async function loadProject(name) {
   const p = await readJson(DIR.projects, name, 'project');
   if (p.path && !p.paths) { p.paths = [p.path]; delete p.path; } // registered before folders became a list
@@ -412,6 +413,7 @@ const PATTERNS = [
   [/\bsbp_[A-Za-z0-9]{20,}/g, '[secret]'], // Supabase personal token
   [/\bsb_secret_[A-Za-z0-9_-]{10,}/g, '[secret]'], // Supabase secret key
   [/\bapify_api_[A-Za-z0-9]{20,}/g, '[secret]'], // Apify
+  [/\bsk_[a-f0-9]{32,}/g, '[secret]'], // ElevenLabs
   [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}/g, '[secret]'], // GitHub
   [/\bsk-[A-Za-z0-9_-]{20,}/g, '[secret]'], // OpenAI-style keys (OpenRouter, ...)
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[secret-jwt]'], // JWTs (Supabase keys, ...)
@@ -575,7 +577,7 @@ export async function run(cmd, args, { cwd, env = {}, scrub, outScrub = scrub, o
         NO_COLOR: '1',
         FORCE_COLOR: '0',
         CI: '1', // no interactive prompts
-        NODE_OPTIONS: '--dns-result-order=ipv4first', // the Node CLIs (netlify, vercel, apify, the supabase launcher) skip a broken IPv6 route too
+        NODE_OPTIONS: '--dns-result-order=ipv4first', // the Node CLIs (netlify, vercel, apify, wrangler, the supabase launcher) skip a broken IPv6 route too
         ...env,
       },
       stdio: [stdin, 'pipe', 'pipe'],

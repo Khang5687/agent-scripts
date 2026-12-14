@@ -10,10 +10,15 @@ const API = {
   supabase: 'https://api.supabase.com/v1',
   vercel: 'https://api.vercel.com',
   apify: 'https://api.apify.com/v2',
+  cloudflare: 'https://api.cloudflare.com/client/v4',
+  elevenlabs: 'https://api.elevenlabs.io/v1',
 };
 
+// ElevenLabs takes the key in its own header; the others take a bearer token.
+const authHeader = (service, token) => (service === 'elevenlabs' ? { 'xi-api-key': token } : { Authorization: `Bearer ${token}` });
+
 async function get(service, token, route) {
-  const res = await netFetch(`${API[service]}${route}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30000) });
+  const res = await netFetch(`${API[service]}${route}`, { headers: authHeader(service, token), signal: AbortSignal.timeout(30000) });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`${service} API ${res.status} for ${route.split('?')[0]}${res.status === 401 || res.status === 403 ? ' (token not valid or not allowed)' : ''}`);
   return res.json();
@@ -22,7 +27,7 @@ async function get(service, token, route) {
 async function send(service, token, method, route, body) {
   const res = await netFetch(`${API[service]}${route}`, {
     method,
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { ...authHeader(service, token), 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(60000),
   });
@@ -92,11 +97,30 @@ const LOOKUP = {
     const me = await get('apify', token, '/users/me');
     return { account: { name: me?.data?.username, email: me?.data?.email } };
   },
+  // Needs a token that may list its accounts (Account Settings: Read; an all-accounts or user token does).
+  async cloudflare(token) {
+    const accounts = (await cloudflareAccounts(token)).sort((a, b) => a.name.localeCompare(b.name));
+    return { account: { name: accounts.map((a) => a.name).join(', ') || undefined }, accounts };
+  },
+  // Needs a key that may read the user (User: Read). A key without it is refused as "not valid or not allowed".
+  async elevenlabs(token) {
+    const me = await get('elevenlabs', token, '/user');
+    return { account: { name: me?.first_name || undefined }, plan: me?.subscription?.tier };
+  },
 };
+
+/** The Cloudflare accounts a token reaches: [{ id, name }]. */
+async function cloudflareAccounts(token) {
+  const r = await get('cloudflare', token, '/accounts?per_page=50');
+  return (r?.result ?? []).map((a) => ({ id: a.id, name: a.name ?? a.id }));
+}
 
 /** Lookup for every service whose token is given: { netlify: { account, sites }, supabase: { account, projects }, ... }. */
 export async function lookup(tokens) {
-  const keys = { netlify: 'NETLIFY_AUTH_TOKEN', supabase: 'SUPABASE_ACCESS_TOKEN', vercel: 'VERCEL_TOKEN', apify: 'APIFY_TOKEN' };
+  const keys = {
+    netlify: 'NETLIFY_AUTH_TOKEN', supabase: 'SUPABASE_ACCESS_TOKEN', vercel: 'VERCEL_TOKEN', apify: 'APIFY_TOKEN',
+    cloudflare: 'CLOUDFLARE_API_TOKEN', elevenlabs: 'ELEVENLABS_API_KEY',
+  };
   const out = {};
   await Promise.all(Object.entries(keys).map(async ([service, key]) => {
     if (!tokens[key]) return;
@@ -150,5 +174,14 @@ export async function verifyPins(project, tokens) {
     }
   }
   if (project.apify && !tokens.APIFY_TOKEN) unverified.push('apify');
+  if (project.cloudflare) {
+    if (!tokens.CLOUDFLARE_API_TOKEN) unverified.push('cloudflare');
+    else {
+      const a = (await cloudflareAccounts(tokens.CLOUDFLARE_API_TOKEN)).find((x) => x.id === project.cloudflare.account_id);
+      if (!a) throw new Error(`Cloudflare account ${project.cloudflare.account_id} is not in this stack's Cloudflare account`);
+      names.cloudflare = { account_name: a.name };
+    }
+  }
+  if (project.elevenlabs && !tokens.ELEVENLABS_API_KEY) unverified.push('elevenlabs');
   return { names, unverified };
 }

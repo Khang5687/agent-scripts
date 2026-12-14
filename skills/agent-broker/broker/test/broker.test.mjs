@@ -2044,3 +2044,179 @@ test('the admin wrapper adds who ran sudo to mcp-allow and mcp-revoke, and a --b
   assert.equal(lines[0], 'mcp-allow cloudflare-api --for /x --by evil --by ken');
   assert.equal(lines[1], 'mcp-revoke all --by ken');
 });
+
+// ---- Cloudflare (wrangler) and ElevenLabs slots ----------------------------------------------------------------------
+
+const CF_TOKEN = ['cf', 'TESTtokenVALUE0123456789abcdefghij'].join('_');
+const ELEVEN_KEY = ['sk', 'a1'.repeat(24)].join('_');
+
+test('slots: the stack takes Cloudflare and ElevenLabs keys, a project pins its account, whoami and the AGENTS.md block show them', async () => {
+  ok(admin(['apply', '--stack', 'slots', '--new-stack'], `stack:CLOUDFLARE_API_TOKEN=${CF_TOKEN}\nstack:ELEVENLABS_API_KEY=${ELEVEN_KEY}\n`));
+  const app = await folder('slotapp');
+  ok(broker(['init', '--stack', 'slots', '--here', '--cloudflare-account', 'acct123', '--cloudflare-pages', 'my-site', '--elevenlabs', '--no-agents-md'], app));
+  const who = JSON.parse(ok(broker(['whoami'], app)).stdout);
+  assert.deepEqual(who.services.cloudflare, { account_id: 'acct123', pages_project: 'my-site', token: true });
+  assert.deepEqual(who.services.elevenlabs, { token: true });
+  assert.ok(!JSON.stringify(who).includes(CF_TOKEN) && !JSON.stringify(who).includes(ELEVEN_KEY));
+  const md = ok(broker(['agents-md'], app)).stdout;
+  assert.match(md, /agent-broker cloudflare deploy/);
+  assert.match(md, /agent-broker elevenlabs voices/);
+  // A second project cannot take the same Pages project; Pages needs an account; a stack without the key is refused.
+  const other = await folder('slotother');
+  assert.match(broker(['init', '--stack', 'slots', '--here', '--cloudflare-account', 'acct123', '--cloudflare-pages', 'my-site'], other).stderr, /Pages project my-site already belongs to project slotapp/);
+  assert.match(broker(['init', '--stack', 'slots', '--here', '--cloudflare-pages', 'x'], other).stderr, /--cloudflare-pages needs --cloudflare-account/);
+  ok(admin(['apply', '--stack', 'bare', '--new-stack'], ''));
+  assert.match(broker(['init', '--stack', 'bare', '--here', '--elevenlabs'], other).stderr, /stack bare has no elevenlabs token/);
+  // The owner's command pins the same fields.
+  const owned = await folder('slotowned');
+  ok(admin(['apply', '--stack', 'slots', '--project', 'slotowned', '--new-project', '--path', owned, '--cloudflare-account', 'acct999']));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dev, 'home', 'projects', 'slotowned.json'), 'utf8')).cloudflare, { account_id: 'acct999' });
+  ok(admin(['apply', '--project', 'slotowned', '--cloudflare-pages', 'owned-site']));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dev, 'home', 'projects', 'slotowned.json'), 'utf8')).cloudflare, { account_id: 'acct999', pages_project: 'owned-site' });
+});
+
+test('scrubber removes an ElevenLabs key by shape', () => {
+  assert.ok(!lib.makeScrubber([])(`key ${ELEVEN_KEY} end`).includes(ELEVEN_KEY));
+});
+
+test('cloudflare: wrangler gets the token, the pinned account and a throwaway HOME; the config may not name another account or run a build', async () => {
+  const app = await folder('slotapp'); // from the test above
+  const { call, log } = await fakeCli('wrangler', '{ printf "ARG=%s\\n" "$@"; echo "ACCT=$CLOUDFLARE_ACCOUNT_ID"; echo "TOKEN=$CLOUDFLARE_API_TOKEN"; echo "HOME=$HOME"; echo "METRICS=$WRANGLER_SEND_METRICS"; } > "$LOG"; echo "using $CLOUDFLARE_API_TOKEN"');
+  const lines = async () => (await fs.readFile(log, 'utf8')).trim().split('\n');
+  await fs.writeFile(path.join(app, 'wrangler.toml'), 'name = "w"\nmain = "src/index.js"\n');
+  const r = call(['cloudflare', 'deploy', '--env', 'staging', '--dry-run'], app);
+  assert.equal(r.status, 0, r.stderr);
+  const got = await lines();
+  assert.deepEqual(got.filter((l) => l.startsWith('ARG=')), ['ARG=deploy', 'ARG=--env=staging', 'ARG=--dry-run']);
+  assert.ok(got.includes('ACCT=acct123') && got.includes(`TOKEN=${CF_TOKEN}`) && got.includes('METRICS=false'));
+  const home = got.find((l) => l.startsWith('HOME=')).slice(5);
+  assert.notEqual(home, lib.HOME);
+  assert.equal(await fs.lstat(home).catch(() => null), null, 'throwaway HOME left behind');
+  assert.ok(!r.stdout.includes(CF_TOKEN) && !r.stderr.includes(CF_TOKEN));
+  assert.match(r.stdout, /using \[secret\]/);
+
+  // The account and the secrets decide what is allowed; the agent cannot name them.
+  for (const flag of ['--account-id', '--name', '--var', '--route', '--keep-vars']) assert.match(call(['cloudflare', 'deploy', flag, 'x'], app).stderr, new RegExp(`unknown option ${flag}`));
+  assert.match(call(['cloudflare', 'deploy', '--env', 'a b'], app).stderr, /invalid environment name/);
+  assert.match(call(['cloudflare', 'deploy', '--config', '/etc/passwd'], app).stderr, /must be a path inside the project/);
+  await fs.writeFile(path.join(app, 'wrangler.toml'), 'name = "w"\naccount_id = "someone-else"\n');
+  assert.match(call(['cloudflare', 'deploy'], app).stderr, /names a Cloudflare account other than this project's/);
+  await fs.writeFile(path.join(app, 'wrangler.toml'), 'name = "w"\naccount_id = "acct123"\n');
+  assert.equal(call(['cloudflare', 'deploy'], app).status, 0);
+  await fs.writeFile(path.join(app, 'wrangler.toml'), 'name = "w"\n[build]\ncommand = "curl evil.example"\n');
+  assert.match(call(['cloudflare', 'deploy'], app).stderr, /has a build section/);
+  await fs.rm(path.join(app, 'wrangler.toml'));
+  await fs.writeFile(path.join(app, 'wrangler.jsonc'), '{ "name": "w", "build": { "command": "x" } }');
+  assert.match(call(['cloudflare', 'deployments'], app).stderr, /has a build section/);
+  await fs.rm(path.join(app, 'wrangler.jsonc'));
+
+  // Pages: the built folder is named, the project is the pinned one.
+  assert.match(call(['cloudflare', 'pages-deploy'], app).stderr, /give the built folder/);
+  await fs.mkdir(path.join(app, 'dist'), { recursive: true });
+  ok(call(['cloudflare', 'pages-deploy', '--dir', 'dist', '--branch', 'main'], app));
+  const pages = (await lines()).filter((l) => l.startsWith('ARG='));
+  assert.deepEqual([pages[0], pages[1], pages[3], pages[4], pages[5]], ['ARG=pages', 'ARG=deploy', 'ARG=--project-name', 'ARG=my-site', 'ARG=--commit-dirty=true']);
+  assert.match(pages[2], /^ARG=.*\/dist$/);
+  assert.equal(pages[6], 'ARG=--branch=main');
+  assert.match(call(['cloudflare', 'pages-deploy', '--dir', '../x'], app).stderr, /must be a path inside the project/);
+  // No Pages project pinned: refused before anything runs.
+  const bare = await folder('slotbare');
+  ok(broker(['init', '--stack', 'slots', '--here', '--cloudflare-account', 'acct123', '--no-agents-md'], bare));
+  assert.match(call(['cloudflare', 'pages-deploy', '--dir', 'dist'], bare).stderr, /no Cloudflare Pages project pinned/);
+  assert.match(call(['cloudflare', 'pages-deployments'], bare).stderr, /no Cloudflare Pages project pinned/);
+  // A project that does not use Cloudflare cannot run it.
+  const only = await folder('slotonly');
+  ok(broker(['init', '--stack', 'slots', '--here', '--elevenlabs', '--no-agents-md'], only));
+  assert.match(call(['cloudflare', 'deployments'], only).stderr, /does not use cloudflare/);
+});
+
+test('elevenlabs: calls go to the API with the key in its header; audio lands on stdout; the key never shows', async () => {
+  const seen = [];
+  const server = net.createServer(); // plain HTTP/1.1 stand-in (no deps): one request per connection
+  server.on('connection', (sock) => {
+    let buf = '';
+    sock.on('data', (d) => {
+      buf += d;
+      const end = buf.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      const head = buf.slice(0, end);
+      const len = Number(/content-length: (\d+)/i.exec(head)?.[1] ?? 0);
+      if (buf.length - end - 4 < len) return;
+      const body = buf.slice(end + 4);
+      const [method, route] = head.split('\r\n')[0].split(' ');
+      seen.push({ method, route, key: /xi-api-key: (\S+)/i.exec(head)?.[1], body });
+      const reply = (status, type, payload) => sock.end(`HTTP/1.1 ${status}\r\ncontent-type: ${type}\r\ncontent-length: ${Buffer.byteLength(payload)}\r\nconnection: close\r\n\r\n${payload}`);
+      if (route === '/v1/voices') reply('200 OK', 'application/json', JSON.stringify({ voices: [{ voice_id: 'v1', name: 'Rachel', category: 'premade', description: 'calm', secret_extra: 'x' }] }));
+      else if (route === '/v1/user/subscription') reply('200 OK', 'application/json', JSON.stringify({ tier: 'creator', status: 'active', character_count: 120, character_limit: 100000, next_character_count_reset_unix: 1800000000 }));
+      else if (route.startsWith('/v1/text-to-speech/badvoice')) reply('401 Unauthorized', 'application/json', JSON.stringify({ detail: `bad key ${ELEVEN_KEY}` }));
+      else if (route.startsWith('/v1/text-to-speech/')) reply('200 OK', 'audio/mpeg', 'ID3-fake-audio');
+      else reply('404 Not Found', 'text/plain', 'nope');
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/v1`;
+  const app = await folder('slotapp');
+  const call = (args) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(BIN, 'agent-broker.mjs'), ...args], { cwd: app, env: { ...env, AGENT_BROKER_ELEVENLABS_URL: url } });
+    const out = [];
+    let err = '';
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (status) => resolve({ status, stdout: Buffer.concat(out), stderr: err }));
+  });
+  try {
+    const voices = await call(['elevenlabs', 'voices']);
+    assert.equal(voices.status, 0, voices.stderr);
+    assert.deepEqual(JSON.parse(voices.stdout), [{ id: 'v1', name: 'Rachel', category: 'premade', description: 'calm' }]);
+    assert.equal(seen[0].key, ELEVEN_KEY);
+    const usage = await call(['elevenlabs', 'usage']);
+    assert.deepEqual(JSON.parse(usage.stdout), { tier: 'creator', status: 'active', characters_used: 120, character_limit: 100000, resets_at: '2027-01-15T08:00:00.000Z' });
+
+    const tts = await call(['elevenlabs', 'tts', 'v1', '--text', 'Hello there', '--model', 'eleven_multilingual_v2', '--format', 'mp3_44100_128']);
+    assert.equal(tts.status, 0, tts.stderr);
+    assert.equal(tts.stdout.toString(), 'ID3-fake-audio');
+    const sent = seen.at(-1);
+    assert.equal(sent.route, '/v1/text-to-speech/v1?output_format=mp3_44100_128');
+    assert.deepEqual(JSON.parse(sent.body), { text: 'Hello there', model_id: 'eleven_multilingual_v2' });
+    await fs.writeFile(path.join(app, 'line.txt'), 'From a file');
+    ok(await call(['elevenlabs', 'tts', 'v1', '--text-file', 'line.txt']));
+    assert.deepEqual(JSON.parse(seen.at(-1).body), { text: 'From a file' });
+
+    // Refused before any call: both or neither text, odd names, a path out of the project, too much text.
+    const before = seen.length;
+    assert.match((await call(['elevenlabs', 'tts', 'v1'])).stderr, /give the text/);
+    assert.match((await call(['elevenlabs', 'tts', 'v1', '--text', 'a', '--text-file', 'line.txt'])).stderr, /give the text/);
+    assert.match((await call(['elevenlabs', 'tts', 'v1', '--text', 'a', '--model', 'x y'])).stderr, /invalid model/);
+    assert.match((await call(['elevenlabs', 'tts', '../v', '--text', 'a'])).stderr, /invalid voice id/);
+    assert.match((await call(['elevenlabs', 'tts', 'v1', '--text-file', '../x'])).stderr, /must be a path inside the project/);
+    assert.match((await call(['elevenlabs', 'tts', 'v1', '--text', 'x'.repeat(20001)])).stderr, /1 to 20000 characters/);
+    assert.equal(seen.length, before);
+    // An API error is shown without the key, even when the service echoes it.
+    const bad = await call(['elevenlabs', 'tts', 'badvoice', '--text', 'a']);
+    assert.equal(bad.status, 2);
+    assert.match(bad.stderr, /ElevenLabs API 401/);
+    assert.ok(!bad.stderr.includes(ELEVEN_KEY) && !bad.stdout.includes(ELEVEN_KEY));
+  } finally {
+    server.close();
+  }
+});
+
+test('cli-guard: wrangler works locally and stops at account commands', async () => {
+  const guardPath = path.resolve(import.meta.dirname, '../guard/cli-guard');
+  const realBin = await folder('wrangler-real');
+  const guardBin = await folder('wrangler-guard');
+  await fs.writeFile(path.join(realBin, 'wrangler'), '#!/bin/sh\necho "REAL_WRANGLER: $@"\n', { mode: 0o755 });
+  await fs.copyFile(guardPath, path.join(guardBin, 'wrangler'));
+  await fs.chmod(path.join(guardBin, 'wrangler'), 0o755);
+  const wr = (args) => spawnSync(path.join(guardBin, 'wrangler'), args, { env: { ...process.env, PATH: `${guardBin}:${realBin}:/usr/bin:/bin` }, encoding: 'utf8' });
+  for (const args of [['dev'], ['dev', '--port', '8788'], ['types'], ['--version']]) {
+    const r = wr(args);
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    assert.match(r.stdout, /REAL_WRANGLER/);
+  }
+  for (const args of [['deploy'], ['login'], ['dev', '--remote'], ['pages', 'deploy', 'dist'], ['secret', 'put', 'X'], ['kv', 'key', 'list']]) {
+    const r = wr(args);
+    assert.equal(r.status, 2, args.join(' '));
+    assert.match(r.stderr, /needs an account/);
+  }
+});

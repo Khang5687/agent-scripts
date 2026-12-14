@@ -5,7 +5,7 @@
 # installs the broker with its own Node in /opt/agent-broker (root-owned, agents cannot change it), the commands
 # agent-broker, agent-broker-admin and agent-vault (logins for agents, with the pinned Bitwarden CLI) in /usr/local/bin,
 # and the sudo rule /etc/sudoers.d/agent-broker. agent-vault needs no sudo rule of its own; its one-time setup is vault/setup.sh.
-# Also the cloud CLIs (netlify, vercel, supabase, apify) and their guard (macOS sandbox; on Linux bwrap, see apparmor/bwrap).
+# Also the cloud CLIs (netlify, vercel, supabase, apify, wrangler) and their guard (macOS sandbox; on Linux bwrap, see apparmor/bwrap).
 # Linux: _deployer joins the owner's group (to read the project folders) and the docker group (Docker Compose).
 # Safe to run again after editing the files here: it updates the installed copy. Guide: ../SKILL.md
 set -euo pipefail
@@ -84,7 +84,7 @@ cp "$SRC/package.json" "$ROOT/package.json"
 rm -f "$ROOT"/bin/*
 cp "$SRC"/bin/*.mjs "$SRC/bin/supabase-ca.pem" "$SRC/bin/mcp-catalog.json" "$ROOT/bin/"
 
-echo "3/7 CLIs (netlify, vercel, supabase, apify, and bw for agent-vault) in $ROOT/node_modules"
+echo "3/7 CLIs (netlify, vercel, supabase, apify, wrangler, and bw for agent-vault) in $ROOT/node_modules"
 [ "$OS" = mac ] && NPM_HOME=/var/root || NPM_HOME=/root
 (cd "$ROOT" && PATH="$ROOT/node/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$NPM_HOME" npm install --omit=dev --no-fund --no-audit --loglevel=error)
 rm -rf "$ROOT/apparmor"
@@ -104,10 +104,10 @@ install -m 755 -o root -g "$ROOT_GROUP" "$SRC/wrappers/agent-broker-admin" /usr/
 install -m 755 -o root -g "$ROOT_GROUP" "$SRC/wrappers/agent-vault" /usr/local/bin/agent-vault
 
 rm -rf "$ROOT/guard"
-echo "5/7 CLI guard: netlify / supabase / apify / vercel point account commands to agent-broker"
+echo "5/7 CLI guard: netlify / supabase / apify / vercel / wrangler point account commands to agent-broker"
 mkdir -p "$ROOT/guard"
 install -m 755 -o root -g "$ROOT_GROUP" "$SRC/guard/cli-guard" "$ROOT/guard/cli-guard"
-for cli in netlify supabase apify vercel; do ln -sf cli-guard "$ROOT/guard/$cli"; done
+for cli in netlify supabase apify vercel wrangler; do ln -sf cli-guard "$ROOT/guard/$cli"; done
 if [ "$OS" = mac ]; then
   # First in PATH for every zsh (agents run zsh -l -c / zsh -c; nvm in .zshrc would otherwise come first).
   GUARD_LINE='[ -d /opt/agent-broker/guard ] && path=(/opt/agent-broker/guard $path) # agent-broker CLI guard'

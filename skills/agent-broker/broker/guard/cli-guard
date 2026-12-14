@@ -1,5 +1,5 @@
 #!/bin/bash
-# CLI guard, installed as netlify / supabase / apify / vercel in /opt/agent-broker/guard (first in PATH, see
+# CLI guard, installed as netlify / supabase / apify / vercel / wrangler in /opt/agent-broker/guard (first in PATH, see
 # install.sh). Local work passes through to the real CLI; anything that needs an account (login, deploy, link, remote
 # database, secrets) stops with a pointer to agent-broker, so no command falls back to whatever account is logged in.
 # The real CLI is the next one with this name in PATH. Guide: agent-scripts/skills/agent-broker/SKILL.md
@@ -74,6 +74,16 @@ case "$name" in
   vercel)
     case "$first" in
       build | dev | help | -h | --help | -v | --version | "") ;;
+      *) block "${args[@]}" ;;
+    esac
+    ;;
+  wrangler)
+    case "$first" in
+      dev)
+        # local unless it asks for the remote (account) runtime
+        [[ " ${args[*]} " == *" --remote "* || " ${args[*]} " == *" -r "* ]] && block "${args[@]}"
+        ;;
+      types | init | docs | help | -h | --help | -v | --version | "") ;;
       *) block "${args[@]}" ;;
     esac
     ;;
