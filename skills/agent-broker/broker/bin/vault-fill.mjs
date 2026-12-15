@@ -86,8 +86,18 @@ function pageLib() {
       + 'input[name=user], #user, #login_field',
     pass: "#ap_password, #password, #account_password, #login, input[name='login[password]'], input[type=password]",
     otp: '#auth-mfa-otpcode, input[name=otpCode], #mfa_totp, #account_tfa_code, input[name=tfa_code], '
+      + '#idTxtBx_SAOTCC_OTC, input[name=otc], ' // Microsoft (login.microsoftonline.com) authenticator-app code
       + 'input[autocomplete=one-time-code], input[name*=otp i], input[name*=totp i], input[id*=otp i]',
-    submit: '#signInSubmit, #continue, #auth-signin-button, #nextbtn, button.action-login, button[type=submit], input[type=submit]',
+    submit: '#signInSubmit, #continue, #auth-signin-button, #nextbtn, #idSubmit_SAOTCC_Continue, #idSIButton9, button.action-login, '
+      + 'button[type=submit], input[type=submit]',
+  };
+  // Microsoft: the account asks for an Authenticator push first; these lead to "Use a verification code" instead.
+  const OTHER_WAY = ['[data-value="PhoneAppOTP"]', '#signInAnotherWay'];
+  const OTHER_WORDS = /^(use a verification code( from my mobile app)?|sign in another way|other ways to sign in|i can'?t use my microsoft authenticator app right now)$/i;
+  const center = (el) => {
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
   };
   const TEXT_TYPES = new Set(['', 'text', 'email', 'tel', 'search', 'url', 'number', 'password']);
   const shown = (el) => {
@@ -134,7 +144,7 @@ function pageLib() {
         if (r.width >= 200 && r.height >= 100 && shown(f)) return 'captcha';
       }
     }
-    if (/approve (this |the )?(sign-?in|login|request)|check your phone|on your (phone|mobile)\b.*\b(approve|tap)|push notification/i.test(t)) return 'phone approval';
+    if (/approve (this |the )?(sign[- ]?in|login|request)|check your phone|on your (phone|mobile)\b.*\b(approve|tap)|push notification|open your authenticator app/i.test(t)) return 'phone approval';
     if (/text message|\bsms\b|(sent|texted) (you )?(a )?(code|text)|code (was )?(sent|texted) to/i.test(t)) return 'SMS code';
     return null;
   };
@@ -172,10 +182,29 @@ function pageLib() {
     },
     button: (kind) => {
       const b = pickButton(pick(kind));
-      if (!b) return null;
-      b.scrollIntoView({ block: 'center' });
-      const r = b.getBoundingClientRect();
-      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      return b ? center(b) : null;
+    },
+    // Where to click to get a code box instead of a phone push (Microsoft), or null. Clicks only on the login's site.
+    otherWay: () => {
+      if (!siteMatches(location.href, URIS)) return null;
+      for (const sel of OTHER_WAY) {
+        const el = document.querySelector(sel);
+        if (el && shown(el)) return center(el);
+      }
+      const list = document.querySelectorAll('a, button, [role=button], [role=link]');
+      for (let i = 0; i < Math.min(list.length, 200); i++) {
+        if (OTHER_WORDS.test((list[i].innerText || '').trim()) && shown(list[i])) return center(list[i]);
+      }
+      return null;
+    },
+    // Microsoft's "Stay signed in?" page: where its Yes button is, or null.
+    staySignedIn: () => {
+      if (!siteMatches(location.href, URIS) || !/stay signed in\?/i.test(visibleText())) return null;
+      for (const sel of ['#idSIButton9', 'button[data-testid=primaryButton]']) {
+        const el = document.querySelector(sel);
+        if (el && !el.disabled && shown(el)) return center(el);
+      }
+      return null;
     },
   };
 }
@@ -212,7 +241,7 @@ export async function fillLogin(port, login, opts = {}) {
     return { ok: false, step: 'start', reason: `wrong site: the open page is on ${scrub(host)}, not the site of this login; nothing typed` };
   }
 
-  const tries = { user: 0, pass: 0, otp: 0 };
+  const tries = { user: 0, pass: 0, otp: 0, other: 0, stay: 0 };
   const typed = new Set();
   let step = 'start';
   let lastSubmit = 0;
@@ -248,6 +277,18 @@ export async function fillLogin(port, login, opts = {}) {
     const len = await page.eval(call(`length(${JSON.stringify(kind)})`));
     if (len === -2) throw MOVED;
     if (len === 0 && (await page.eval(call(`set(${JSON.stringify(kind)}, ${JSON.stringify(value)})`))) === 'moved') throw MOVED; // a field that ignores typing events
+    return true;
+  };
+  /** Clicks a page step (no value typed) found by the page-side helper `fn`; false when the page has none. */
+  const clickStep = async (fn, name) => {
+    const at = await page.eval(call(`${fn}()`));
+    if (!at) return false;
+    step = name;
+    await page.click(at.x, at.y);
+    lastSubmit = Date.now();
+    quiet = 0;
+    blockedFor = 0;
+    await sleep(500);
     return true;
   };
   const submit = async (kind) => {
@@ -322,6 +363,11 @@ export async function fillLogin(port, login, opts = {}) {
       // Nothing to type this round.
       const fields = [s.user, s.pass, s.otp].filter(Boolean);
       if (!fields.length) {
+        if (typed.has('password')) {
+          // A phone push the login can skip (it has an authenticator key), then Microsoft's "Stay signed in?" (Yes).
+          if (login.totp && tries.other < 3 && (await clickStep('otherWay', 'other way to sign in'))) { tries.other++; continue; }
+          if (tries.stay < 2 && (await clickStep('staySignedIn', 'stay signed in'))) { tries.stay++; continue; }
+        }
         if (s.blocker) {
           if (++blockedFor >= 2) return await fail(`stopped at ${s.blocker}: a person must finish this step`);
         } else blockedFor = 0;

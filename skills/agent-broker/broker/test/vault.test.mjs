@@ -72,7 +72,7 @@ test('a missing yes makes a request and exits 3 with the exact approve line; ask
 });
 
 test('agents cannot use the owner verbs through the broker', () => {
-  for (const verb of ['allow', 'revoke', 'add']) {
+  for (const verb of ['allow', 'revoke', 'add', 'update']) {
     const r = agent([verb, 'R1']);
     assert.equal(r.status, 2, verb);
     assert.match(r.stdout + r.stderr, /unknown vault verb/);
@@ -476,6 +476,46 @@ test('replacing a login keeps its live yeses; a waiting ask for it in that proje
   assert.deepEqual({ status: req.status, grant: req.grant }, { status: 'allowed', grant: g.id });
   assert.equal((await readJson(path.join(lib.DIR.queue, `${other}.json`))).status, 'pending', 'another project keeps waiting');
   assert.equal(agent(fillArgs('addwait-login', 'chat-wait'), { cwd: waiting }).status, 1);
+});
+
+// ---- update: change some parts of a saved login, keep the rest -----------------------------------------------------
+
+const itemOf = async (name) => JSON.parse(await fs.readFile(path.join(lib.DIR.vault, 'fake.json'), 'utf8')).items.find((i) => i.name === name);
+
+test('update --totp adds only the 2FA key: username, password, sites, notes and the live yes stay', async () => {
+  const folder = await repo('upd');
+  assert.equal(owner(['add', 'upd-login', '--for', folder], `upd.example.test\nu@example.test\n${ADD_PW}\n\nkeep this note\n\n3\n`).status, 0);
+  const before = await itemOf('upd-login');
+  const r = owner(['update', 'upd-login', '--totp'], 'JBSWY3DPEHPK3PXP\n');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /2FA key \(hidden; none yet; Enter = keep, - = remove\): /);
+  assert.doesNotMatch(r.stdout, /Username|Password|Websites|Notes/);
+  assert.match(r.stdout, /\+ Updated "upd-login": 2FA key\. Its yeses stay as they were\.\n$/);
+  assert.deepEqual(await itemOf('upd-login'), { ...before, totp: 'JBSWY3DPEHPK3PXP' });
+  assert.equal(agent(fillArgs('upd-login'), { cwd: folder }).status, 1, 'the yes is still there (fill gets past the yes, no browser)');
+  assert.ok((await logLines()).some((e) => e.vault === 'update' && e.login === 'upd-login' && e.parts.join() === '2FA key'));
+  assert.ok(!JSON.stringify(await logLines()).includes('JBSWY3DPEHPK3PXP'), 'the key is never logged');
+});
+
+test('update with no flag asks every part and Enter keeps each; - removes the 2FA key or the notes; bad input saves nothing', async () => {
+  assert.equal(owner(['add', 'upd2-login'], `upd2.example.test\nu@example.test\n${ADD_PW}\nJBSWY3DPEHPK3PXP\nold note\n\n`).status, 0);
+  const before = await itemOf('upd2-login');
+  const keep = owner(['update', 'upd2-login'], '\n\n\n\n\n');
+  assert.equal(keep.status, 0, keep.stderr);
+  assert.match(keep.stdout, /Websites now: https:\/\/upd2\.example\.test[\s\S]*Username \(saved; Enter = keep\): Password \(hidden; Enter = keep\): 2FA key \(hidden; one is saved[\s\S]*Notes now: old note/);
+  assert.match(keep.stdout, /Nothing changed: "upd2-login" is as it was\./);
+  assert.deepEqual(await itemOf('upd2-login'), before);
+
+  const r = owner(['update', 'upd2-login'], `upd2.example.test www.upd2.example.test\n\nnew-Passw0rd-Zz2!\n-\n-\n`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /\+ Updated "upd2-login": websites, password, 2FA key removed, notes removed\./);
+  assert.deepEqual(await itemOf('upd2-login'), { ...before, uris: ['https://upd2.example.test', 'https://www.upd2.example.test'], password: 'new-Passw0rd-Zz2!', totp: '', notes: '' });
+
+  const now = await itemOf('upd2-login');
+  assert.match(owner(['update', 'upd2-login', '--totp'], '1111-not-base32-!\n').stderr, /the 2FA key is not usable/);
+  assert.match(owner(['update', 'upd2-login', '--sites'], 'vercel.app\n').stderr, /"vercel\.app" is not a site/);
+  assert.deepEqual(await itemOf('upd2-login'), now);
+  assert.match(owner(['update', 'no-such-login', '--totp'], 'JBSWY3DPEHPK3PXP\n').stderr, /no login is named "no-such-login"/);
 });
 
 test('add refuses an empty password and a 2FA key that is not base32, and saves nothing', async () => {

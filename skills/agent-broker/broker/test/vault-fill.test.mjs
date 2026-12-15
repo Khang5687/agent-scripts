@@ -110,6 +110,44 @@ $('f3').addEventListener('submit', (e) => {
 });
 </script>`;
 
+// Microsoft's work/school sign-in (login.microsoftonline.com) as it looks to the engine: its ids and names, a phone push
+// first (v=push), the "Verify your identity" list, the authenticator-app code box, then "Stay signed in?".
+const msPage = (v) => `<!doctype html><meta charset=utf-8><title>Sign in to your account</title>
+<body style="font:16px sans-serif;margin:40px"><form name=f1 id=f1 onsubmit="return false">
+<div id=s1><input type=email name=loginfmt id=i0116 style="width:300px;height:30px"></div>
+<div id=s2 hidden><input type=password name=passwd id=i0118 style="width:300px;height:30px"></div>
+<div id=s3 hidden><p>Approve sign in request</p><p>Open your Authenticator app, and enter the number shown to sign in.</p>
+  <a id=signInAnotherWay href="#" style="display:inline-block;width:400px;height:24px">I can't use my Microsoft Authenticator app right now</a></div>
+<div id=s4 hidden><p>Verify your identity</p>
+  <div role=button data-value=PhoneAppNotification style="width:400px;height:40px">Approve a request on my Microsoft Authenticator app</div>
+  <div role=button data-value=PhoneAppOTP style="width:400px;height:40px">Use a verification code</div></div>
+<div id=s5 hidden><p>Enter code</p><input type=tel name=otc id=idTxtBx_SAOTCC_OTC autocomplete=off style="width:300px;height:30px"></div>
+<div id=s6 hidden><p>Stay signed in?</p><input type=checkbox id=KmsiCheckboxField>
+  <input type=button id=idBtn_Back value=No style="width:100px;height:32px"></div>
+<input type=submit id=idSIButton9 value=Next style="width:120px;height:32px">
+<input type=submit id=idSubmit_SAOTCC_Continue value=Verify hidden style="width:120px;height:32px">
+</form><div id=err></div>
+<script>
+const cfg = ${JSON.stringify({ v, user: USER, pass: PASS, codes: codesNow() })};
+const $ = (id) => document.getElementById(id);
+let at = 1;
+const show = (n) => { for (let i = 1; i <= 6; i++) $('s' + i).hidden = i !== n; at = n;
+  $('idSIButton9').hidden = !(n <= 2 || n === 6); $('idSIButton9').value = n === 6 ? 'Yes' : n === 2 ? 'Sign in' : 'Next';
+  $('idSubmit_SAOTCC_Continue').hidden = n !== 5; };
+$('idSIButton9').addEventListener('click', () => {
+  if (at === 1) { if ($('i0116').value !== cfg.user) return $('err').textContent = 'Unknown user'; return show(2); }
+  if (at === 2) { if ($('i0118').value !== cfg.pass) return $('err').textContent = 'Wrong password'; return show(cfg.v === 'push' ? 3 : 5); }
+  if (at === 6) location.href = '/dashboard?kmsi=yes';
+});
+$('idBtn_Back').addEventListener('click', () => { location.href = '/dashboard?kmsi=no'; });
+$('signInAnotherWay').addEventListener('click', (e) => { e.preventDefault(); show(4); });
+document.querySelector('[data-value=PhoneAppOTP]').addEventListener('click', () => show(5));
+$('idSubmit_SAOTCC_Continue').addEventListener('click', () => {
+  if (!cfg.codes.includes($('idTxtBx_SAOTCC_OTC').value)) return $('err').textContent = 'Wrong code';
+  show(6);
+});
+</script>`;
+
 let server;
 let siteUrl;
 const hits = [];
@@ -124,6 +162,7 @@ test.before(async () => {
     res.setHeader('content-type', 'text/html');
     if (u.pathname === '/dashboard') return res.end('<!doctype html><title>Home</title><p>Welcome, you are in.</p>');
     if (u.pathname === '/captcha') return res.end('<!doctype html><p>Please complete the captcha to continue.</p>');
+    if (u.pathname === '/ms') return res.end(msPage(u.searchParams.get('v') ?? 'code'));
     return res.end(sitePage(u.searchParams.get('v') ?? 'two'));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -267,6 +306,25 @@ test('a captcha, an SMS code and a phone approval each stop the fill and name th
     assert.equal(r.ok, false);
     assert.match(r.reason, /stopped at phone approval/);
   });
+});
+
+test('Microsoft: a phone push is switched to the authenticator code, then "Stay signed in?" gets Yes', { skip }, async () => {
+  for (const v of ['push', 'code']) {
+    const t = await openTab(`${siteUrl}/ms?v=${v}`);
+    try {
+      const r = await fillLogin(cdpPort, login(), quick);
+      assert.equal(r.ok, true, `${v}: ${JSON.stringify(r)}`);
+      assert.equal(await inTab(t, 'location.pathname + location.search'), '/dashboard?kmsi=yes', v);
+    } finally { await closeTab(t); }
+  }
+  // no authenticator key: the push is a person's step, as before
+  const t = await openTab(`${siteUrl}/ms?v=push`);
+  try {
+    const r = await fillLogin(cdpPort, login({ totp: '' }), quick);
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /stopped at phone approval/);
+    assert.equal(await inTab(t, `document.getElementById('s3').hidden`), false, 'the other-way link was not clicked');
+  } finally { await closeTab(t); }
 });
 
 test('no browser on the port is a plain failure, not a hang', async () => {

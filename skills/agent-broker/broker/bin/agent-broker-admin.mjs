@@ -62,7 +62,7 @@ On a Mac usually run by the wizard: ~/git/agent-scripts/skills/agent-broker/scri
                                   this machine's key pair, the pinned host key and the target for the copy (opens no connection)
   sync-push [--all]               try the waiting copies now (--all: queue every key of every shared stack again first)
   pending | approve <id> | reject <id>               Supabase admin queries and login requests (R7) waiting for you
-  vault allow R<n> | revoke <name>|all [--project F] | add <name> [--site W]... [--for F]
+  vault allow R<n> | revoke <name>|all [--project F] | add <name> [--site W]... [--for F] | update <name> [--totp ...]
                                   agent-vault: the owner's verbs (run them as \`sudo agent-vault ...\`, see the skill)
   mcp-allow <server> --for <project folder>        agent MCP servers that need an account (cloudflare-api): the owner's yes for one
                                   project. Asks for the account token first when the project's stack has none (hidden), then

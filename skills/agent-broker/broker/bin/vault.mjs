@@ -634,12 +634,73 @@ async function add(args) {
   }
 }
 
+const UPDATE_PARTS = ['sites', 'username', 'password', 'totp', 'notes'];
+
+/**
+ * Changes some parts of a saved login and keeps the rest (no retyping). The part flags pick what is asked; with none,
+ * every part is asked and Enter keeps it. The login's name stays, so its yeses stay too.
+ */
+async function update(args) {
+  const { opts, positional } = parseArgs(args, { by: 'string', ...Object.fromEntries(UPDATE_PARTS.map((k) => [k, 'bool'])) });
+  if (positional.length !== 1) fail('usage: sudo agent-vault update <name> [--sites] [--username] [--password] [--totp] [--notes]   (no flag: every part is asked, Enter keeps it)');
+  const name = checkLogin(positional[0]);
+  needTerminal();
+  out('Reading the vault...');
+  const item = await withVault(async (v) => findItem(await v.items(), name));
+  const parts = UPDATE_PARTS.filter((k) => opts[k]);
+  const asking = parts.length ? parts : UPDATE_PARTS;
+  const next = { ...item };
+  const changed = [];
+  const p = prompter();
+  try {
+    for (const part of asking) {
+      if (part === 'sites') {
+        out(`  Websites now: ${item.uris.join(' ') || '(none)'}`);
+        const a = (await p.ask('Websites, the whole new list (several ok, separated by spaces; Enter = keep): ')).split(/[\s,]+/).filter(Boolean);
+        if (!a.length) continue;
+        for (const site of a) if (!siteEntryUsable(withScheme(site))) fail(`"${site}" is not a site a login can be tied to: ${SITE_RULE}`);
+        next.uris = [...new Set(a.map(withScheme))];
+        changed.push('websites');
+      } else if (part === 'username') {
+        const a = (await p.ask(`Username (${item.username ? 'saved' : 'none yet'}; Enter = keep): `)).trim();
+        if (a) { next.username = a; changed.push('username'); }
+      } else if (part === 'password') {
+        const a = await p.ask('Password (hidden; Enter = keep): ', true);
+        if (a) { next.password = a; changed.push('password'); }
+      } else if (part === 'totp') {
+        const a = (await p.ask(`2FA key (hidden; ${item.totp ? 'one is saved' : 'none yet'}; Enter = keep, - = remove): `, true)).trim();
+        if (a === '-') { if (item.totp) { next.totp = ''; changed.push('2FA key removed'); } continue; }
+        if (!a) continue;
+        try { parseKey(a); } catch (e) { fail(`the 2FA key is not usable: ${e.message}`); }
+        next.totp = a;
+        changed.push('2FA key');
+      } else {
+        out(`  Notes now: ${item.notes ? item.notes.split('\n').join('\n             ') : '(none)'}`);
+        out('Notes are NOT secret: every agent reads them with `agent-vault list`. Instructions only, never a password.');
+        const a = (await p.askLines('Notes, the whole new text (several lines ok; an empty first line = keep, - = remove): ')).trim();
+        if (a === '-') { if (item.notes) { next.notes = ''; changed.push('notes removed'); } continue; }
+        if (a) { next.notes = a; changed.push('notes'); }
+      }
+    }
+  } finally {
+    p.close();
+  }
+  if (!changed.length) { out(`Nothing changed: "${name}" is as it was.`); return 0; }
+  const by = /^[A-Za-z0-9._-]{1,32}$/.test(opts.by ?? '') ? opts.by : 'owner';
+  out('Saving to the vault (about 10 seconds)...');
+  await withVault((v) => v.add(next));
+  await note({ vault: 'update', login: item.name, parts: changed, by });
+  out(`+ Updated "${item.name}": ${changed.join(', ')}. Its yeses stay as they were.`);
+  return 0;
+}
+
 export async function adminVerb([verb, ...args]) {
   switch (verb) {
     case 'allow': return allow(args);
     case 'revoke': return revoke(args);
     case 'add': return add(args);
-    default: return fail(`unknown vault verb: ${verb ?? '(none)'}. The owner uses: allow R<n>, revoke <name>|all [--project <folder>], add <name> [--site <web>]... [--for <folder>]`);
+    case 'update': return update(args);
+    default: return fail(`unknown vault verb: ${verb ?? '(none)'}. The owner uses: allow R<n>, revoke <name>|all [--project <folder>], add <name> [--site <web>]... [--for <folder>], update <name> [--sites] [--username] [--password] [--totp] [--notes]`);
   }
 }
 

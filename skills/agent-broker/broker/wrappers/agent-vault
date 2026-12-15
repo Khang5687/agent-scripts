@@ -2,6 +2,7 @@
 # agent-vault: agents sign in to sites with logins from the owner's "Agents" vault, and never see a value.
 #   agents:  agent-vault list | fill <name> --port <browser debugging port> | grants
 #   owner:   sudo agent-vault allow R<n> | revoke <name>|all [--project <folder>] | add <name> [--site <web>]... [--for <folder>]
+#            | update <name> [--sites] [--username] [--password] [--totp] [--notes]
 # Agent verbs go through the agent broker (no password: the sudo rule of agent-broker, or the no-new-privileges shim
 # when one is first in PATH); the owner's verbs go through agent-broker-admin (the owner's password every time).
 # The caller's chat (PASEO_AGENT_ID) and, for the owner's verbs, the user name are passed as arguments, because sudo
@@ -28,6 +29,9 @@ agent-vault: logins for agents; no value is ever shown
   sudo agent-vault add <name> [--site <web>]... [--for <folder>]
                                          owner: add or replace a login (hidden typing). With --for, the last question
                                          (once / two hours / always / n / a length) is that project's yes: no allow after
+  sudo agent-vault update <name> [--sites] [--username] [--password] [--totp] [--notes]
+                                         owner: change only those parts of a saved login (no flag: each part is asked,
+                                         Enter keeps it). Its yeses stay.
 EOF
 }
 
@@ -38,7 +42,7 @@ case "${1:-}" in
     [[ ${PASEO_AGENT_ID:-} =~ ^[A-Za-z0-9._-]{1,64}$ ]] && chat=(--chat "$PASEO_AGENT_ID")
     exec "${BROKER[@]}" vault "$@" ${chat[@]+"${chat[@]}"}
     ;;
-  allow | revoke | add)
+  allow | revoke | add | update)
     by=${SUDO_USER:-$(id -un)}
     exec "${ADMIN[@]}" vault "$@" --by "$by"
     ;;

@@ -22,6 +22,9 @@ returned. Runs on the Omen (Linux); the Mac has no `agent-vault`.
    question (once / two hours / always / n / a length) is his yes for your project, so no `allow` follows: tell him
    that. If he answers `n` the login is saved without a yes and `fill` asks for one (step 5). Do the other parts of the
    job meanwhile; come back to the login step after he says he ran it.
+   **Login there but a part is wrong or missing** (new password, a 2FA key to add, notes): Ken changes only that part,
+   no retyping: `sudo agent-vault update <name> --totp` (or `--password`, `--username`, `--notes`, `--sites`; no flag
+   asks every part, Enter keeps each). Its yeses stay.
 3. **Website missing or wrong**: the login has no website, or the sign-in page is on a site the login does not list
    (`fill` says `wrong site`, or a second domain such as `forum.` or a regional site). Suggest the site:
    `agent-vault site <name> <website>`. It prints `sudo agent-vault allow R<n>` and exits 3: send that line to Ken as
@@ -36,6 +39,9 @@ returned. Runs on the Omen (Linux); the Mac has no `agent-vault`.
      only repeats the same line, so do not loop.
    - **Failures name the step** (`captcha`, `SMS code`, `phone approval`, no 2FA key, wrong password, wrong site).
      Captchas, SMS codes and phone approvals need Ken: tell him which step. A wrong password is tried at most twice.
+     A login with a 2FA key skips a phone push when the page offers a code instead (Microsoft: "I can't use my
+     Microsoft Authenticator app right now", then "Use a verification code"), and answers Microsoft's "Stay signed
+     in?" with Yes.
 6. **Check**: `agent-vault grants` shows live yeses, waiting requests and the last uses.
 
 ## Rules
@@ -44,7 +50,7 @@ returned. Runs on the Omen (Linux); the Mac has no `agent-vault`.
   A `once` is spent as soon as the page is accepted, even if sign-in then fails. Ken's answer to the last question of
   `add ... --for <folder>` is that yes too; `allow` is for a later ask (a login already saved, or a yes that ran out).
 - Reach logins only through `agent-vault`. The Bitwarden app, `bw`, the vault files, the browser's saved passwords and
-  the page's fields after `fill` stay closed. `add`, `allow`, `revoke` are Ken's commands.
+  the page's fields after `fill` stay closed. `add`, `update`, `allow`, `revoke` are Ken's commands.
 - **Guard, not wall**: the site check stops accidents (wrong page, redirect, typo, value in output). It does not stop
   an agent that tries on purpose; Ken's yes and the use trail in `agent-vault grants` are what hold.
 - API keys and tokens for Netlify, Vercel, Supabase, Apify are not logins: they go through the agent-broker skill.
