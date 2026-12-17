@@ -39,6 +39,9 @@ returned. Runs on the Omen (Linux); the Mac has no `agent-vault`.
      only repeats the same line, so do not loop.
    - **Failures name the step** (`captcha`, `SMS code`, `phone approval`, no 2FA key, wrong password, wrong site).
      Captchas, SMS codes and phone approvals need Ken: tell him which step. A wrong password is tried at most twice.
+     When the page showed a new notice after the submit (an error or warning box, such as "Your password has
+     expired."), the failure line ends with `the page said: "..."` (login values shown as `[secret]`). Pass that text
+     to Ken as the reason; do not guess another one from a later screenshot (the box may be gone by then).
      A login with a 2FA key skips a phone push when the page offers a code instead (Microsoft: "I can't use my
      Microsoft Authenticator app right now", then "Use a verification code"), and answers Microsoft's "Stay signed
      in?" with Yes.

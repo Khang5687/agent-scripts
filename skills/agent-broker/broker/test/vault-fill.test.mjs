@@ -76,6 +76,8 @@ const codesNow = () => [-30e3, 0, 30e3].map((d) => code(key, Date.now() + d));
 
 const sitePage = (v) => `<!doctype html><meta charset=utf-8><title>Sign in</title>
 <body style="font:16px sans-serif;margin:40px"><h1>Sign in</h1><div id=err></div>
+<div class=message style="width:400px">Welcome to the dummy sign-in page</div>
+<div id=box class="alert alert-warning" hidden style="width:400px;background:#ffc"></div>
 <form id=f1><input id=email type=email name=email style="width:300px;height:30px">
 ${v === 'combined' ? '<input id=password type=password name=password style="width:300px;height:30px">' : ''}
 <button type=submit style="width:120px;height:32px">${v === 'combined' ? 'Sign in' : 'Continue'}</button></form>
@@ -89,6 +91,10 @@ const afterPassword = () => {
   if (cfg.v === 'sms') { document.body.innerHTML = '<p>We sent a code to you by text message.</p>'; return; }
   if (cfg.v === 'phone') { document.body.innerHTML = '<p>Check your phone and approve this sign-in.</p>'; return; }
   if (cfg.v === 'noauth') { document.body.innerHTML = '<p>Welcome back</p>'; location.href = '/dashboard'; return; }
+  if (cfg.v === 'expired') { // NetIQ: a yellow box for a moment, then the plain form again
+    $('box').textContent = 'Your password has expired. ' + cfg.user + ' must change it.'; $('box').hidden = false;
+    setTimeout(() => location.reload(), 1200); return;
+  }
   if (cfg.v === 'otp') { $('f2').hidden = true; $('f3').hidden = false; $('otp').focus(); return; }
   location.href = '/dashboard';
 };
@@ -275,6 +281,20 @@ test('a site that clears the field after a wrong password: at most 2 tries, then
     assert.match(r.reason, /sign-in failed: the page asked for it again after password/);
     // the site saw the password at most twice: count wrong-password messages is not possible, so count submits
     assert.equal(await inTab(t, `document.getElementById('password2').value`), '');
+  });
+});
+
+test('a failed sign-in names what the page said after submit (even when the box is gone again), never a typed value', { skip }, async () => {
+  await withTab('expired', async () => {
+    const r = await fillLogin(cdpPort, login(), quick);
+    assert.equal(r.ok, false);
+    assert.match(r.reason, /; the page said: "Your password has expired\. \[secret\] must change it\."$/);
+    assert.doesNotMatch(r.reason, /Welcome to the dummy/, 'a box that was there before typing is not news');
+    assert.ok(!r.reason.includes(USER) && !r.reason.includes(PASS));
+  });
+  await withTab('two', async () => { // nothing new on the page: the reason is as before
+    const r = await fillLogin(cdpPort, login({ password: 'definitely-the-wrong-one' }), quick);
+    assert.doesNotMatch(r.reason, /the page said/);
   });
 });
 

@@ -94,6 +94,10 @@ function pageLib() {
   // Microsoft: the account asks for an Authenticator push first; these lead to "Use a verification code" instead.
   const OTHER_WAY = ['[data-value="PhoneAppOTP"]', '#signInAnotherWay'];
   const OTHER_WORDS = /^(use a verification code( from my mobile app)?|sign in another way|other ways to sign in|i can'?t use my microsoft authenticator app right now)$/i;
+  // Boxes a sign-in page uses to say why it refused (NetIQ's yellow box, Microsoft's #passwordError, ...).
+  const NOTICE = '[role=alert], [aria-live=assertive], [aria-live=polite], .alert, .error, .errors, .warning, .notice, '
+    + '.notification, .message, .messages, .invalid-feedback, .help-block, [class*=error i], [class*=alert i], '
+    + '[class*=warn i], [id*=error i], [id*=alert i], [id*=message i]';
   const center = (el) => {
     el.scrollIntoView({ block: 'center' });
     const r = el.getBoundingClientRect();
@@ -148,6 +152,20 @@ function pageLib() {
     if (/text message|\bsms\b|(sent|texted) (you )?(a )?(code|text)|code (was )?(sent|texted) to/i.test(t)) return 'SMS code';
     return null;
   };
+  // The visible text of those boxes (innerText: never a field's value), at most 4, each at most 200 characters.
+  const notices = () => {
+    const got = [];
+    const list = document.querySelectorAll(NOTICE);
+    for (let i = 0; i < Math.min(list.length, 80) && got.length < 4; i++) {
+      const el = list[i];
+      if (el.querySelector('input, select, textarea') || !shown(el)) continue; // a box around the fields, or hidden
+      const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (t.length < 3 || t.length > 200 || got.some((g) => g.includes(t))) continue;
+      for (let j = got.length - 1; j >= 0; j--) if (t.includes(got[j])) got.splice(j, 1); // keep the outer box's text once
+      got.push(t);
+    }
+    return got;
+  };
   const setNative = (el, value) => {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(el, value);
@@ -155,7 +173,7 @@ function pageLib() {
     el.dispatchEvent(new Event('change', { bubbles: true }));
   };
   return {
-    probe: () => ({ href: location.href, user: state(pick('user')), pass: state(pick('pass')), otp: state(pick('otp')), blocker: blocker() }),
+    probe: () => ({ href: location.href, user: state(pick('user')), pass: state(pick('pass')), otp: state(pick('otp')), blocker: blocker(), notices: notices() }),
     // focus, length and set re-check the page's site in the same call, so a page that moved to another host after
     // the last check gets nothing: 'moved' (focus, set) or -2 (length). The engine then stops and types nothing more.
     focus: (kind) => {
@@ -251,9 +269,21 @@ export async function fillLogin(port, login, opts = {}) {
   let href = target.url;
   let page;
   const result = (ok, reason) => ({ ok, step, ...(reason && { reason }), path: scrub(urlPath(href)) });
+  // What the page's notice boxes said after something was typed (only boxes that were not there before typing): a
+  // page may show "Your password has expired." for a second and then the plain form again, so the last one is kept.
+  let baseline = null;
+  let notice = null;
+  const codes = new Set(); // 2FA codes typed: hidden from the notice like the login's own values
+  const hide = (text) => {
+    let t = scrub(text);
+    for (const v of [login.username, login.password, login.totp, ...codes]) {
+      if (typeof v === 'string' && v.length >= 3) t = t.replace(new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[secret]');
+    }
+    return t;
+  };
   const fail = async (reason) => {
     if (typed.size) await page.eval(call('clear()')).catch(() => {}); // rule 3: leave no typed value behind
-    return result(false, reason);
+    return result(false, notice ? `${reason}; the page said: "${hide(notice)}"` : reason);
   };
 
   try {
@@ -313,6 +343,11 @@ export async function fillLogin(port, login, opts = {}) {
         continue; // the page is navigating
       }
       href = s.href;
+      if (baseline === null) baseline = new Set(s.notices);
+      else if (typed.size) {
+        const fresh = s.notices.filter((t) => !baseline.has(t));
+        if (fresh.length) notice = fresh.join(' / ').slice(0, 240);
+      }
       if (!siteMatches(href, uris)) {
         // After the password went in, a sign-in that lands on another site (single sign-on) has done its job.
         if (typed.has('password')) return result(true);
@@ -327,7 +362,9 @@ export async function fillLogin(port, login, opts = {}) {
         if (secondsLeft(key) < 3) await sleep((secondsLeft(key) + 1) * 1000); // do not type a code that dies mid-submit
         tries.otp++;
         step = '2FA code';
-        if (!(await type('otp', totpCode(key)))) continue;
+        const otp = totpCode(key);
+        codes.add(otp);
+        if (!(await type('otp', otp))) continue;
         typed.add('otp');
         await submit('otp');
         continue;
