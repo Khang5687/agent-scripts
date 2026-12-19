@@ -84,6 +84,7 @@ test('a login that is not in the Agents space is refused before any request', as
   const r = agent(fillArgs('nope'), { cwd: fitup });
   assert.equal(r.status, 1);
   assert.match(r.stdout, /failed: vault: no login is named "nope"/);
+  assert.ok(r.stdout.includes(`sudo agent-vault add nope --site <website> --for ${await fs.realpath(fitup)}\n`), r.stdout);
 });
 
 test('allow shows the real request from the broker record, then asks; "n" says no and the agent must ask again', async () => {

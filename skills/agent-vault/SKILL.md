@@ -14,7 +14,9 @@ returned. Runs on the Omen (Linux); the Mac has no `agent-vault`.
 1. **Find the login**: `agent-vault list` shows each login's name, websites, notes and which parts exist (user /
    password / 2FA yes or no). Read the notes: Ken writes how to use the login there ("staging account only").
    Done when you have the login's name, or know it is missing.
-2. **Login missing**: suggest Ken add it. Give him the command as a numbered C-command in a bash block, with the name
+2. **Login missing**: suggest Ken add it. Never write the add from memory: run `agent-vault fill <name> --port <port>`
+   first; for a missing login it prints the ready command with your `--for` (a reply holding an add without `--for`
+   is flagged by the reply check). Give him the command as a numbered C-command in a bash block, with the name
    you will use, every website the login is for, and `--for` with the absolute path of your own project folder (the
    folder you work in), filled in, and say what it is for:
    `sudo agent-vault add <name> --site <website> [--site <website>] --for <your project folder>`. Websites are not

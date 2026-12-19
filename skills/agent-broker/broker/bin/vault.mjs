@@ -295,6 +295,12 @@ async function fill(cwd, args) {
     } catch (e) {
       if (!(e instanceof VaultError)) throw e;
       out(`failed: vault: ${e.message}`);
+      // The ready command for Ken: with --for, his answer to its last question is this project's yes, so no allow
+      // follows (2026-12-20 miss: an agent gave the add from memory without --for, and Ken had to run allow too).
+      if (/^no login is named/.test(e.message)) {
+        out(`Ask Ken to add it (his answer there is this project's yes; give it as written, with --for):`);
+        out(`  sudo agent-vault add ${login} --site <website> --for ${scope.folder}`);
+      }
       return null;
     }
   };
