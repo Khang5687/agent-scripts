@@ -83,7 +83,8 @@ function pageLib() {
   const SEL = {
     user: '#ap_email, #ap_email_login, input[name=email]:not([type=hidden]), #login_id, #account_email, #username, '
       + "input[name='login[username]'], input[type=email], input[autocomplete=username], input[name=username i], input[name=login], "
-      + 'input[name=user], #user, #login_field',
+      + 'input[name=user], #user, #login_field, '
+      + '#Ecom_User_ID, input[name=Ecom_User_ID]', // NetIQ Access Manager (RMIT myApps)
     pass: "#ap_password, #password, #account_password, #login, input[name='login[password]'], input[type=password]",
     otp: '#auth-mfa-otpcode, input[name=otpCode], #mfa_totp, #account_tfa_code, input[name=tfa_code], '
       + '#idTxtBx_SAOTCC_OTC, input[name=otc], ' // Microsoft (login.microsoftonline.com) authenticator-app code
@@ -114,14 +115,25 @@ function pageLib() {
       return true;
     } catch { return false; }
   };
+  const usable = (el) => !el.disabled && !el.readOnly && el.type !== 'hidden' && TEXT_TYPES.has(el.type) && shown(el);
   const pick = (kind) => {
     const list = document.querySelectorAll(SEL[kind]);
     for (let i = 0; i < Math.min(list.length, 8); i++) {
-      const el = list[i];
-      if (el.disabled || el.readOnly || el.type === 'hidden' || !TEXT_TYPES.has(el.type)) continue;
-      if (shown(el)) return el;
+      if (usable(list[i])) return list[i];
     }
-    return null;
+    return kind === 'user' ? userNextToPassword() : null;
+  };
+  // A sign-in form whose username box has a name no list knows (2026-12-21: NetIQ's Ecom_User_ID stayed empty and
+  // only the password went in): the last shown text box before the shown password box in the same form.
+  const userNextToPassword = () => {
+    const pass = pick('pass');
+    if (!pass || !pass.form) return null;
+    let found = null;
+    for (const el of pass.form.querySelectorAll('input')) {
+      if (el === pass) break;
+      if (['', 'text', 'email', 'tel'].includes(el.type) && usable(el)) found = el;
+    }
+    return found;
   };
   const pickButton = (el) => {
     const scopes = [];

@@ -36,7 +36,8 @@ async function findChrome() {
 async function withBrowser(fn) {
   await fs.mkdir(DIR.tmp, { recursive: true, mode: 0o700 });
   const profile = await fs.mkdtemp(path.join(DIR.tmp, 'setup-chrome-'));
-  const proc = spawn(await findChrome(), ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1300,1000', 'about:blank'], {
+  // --password-store=basic: without it Chrome may wait on the desktop keyring and never load the page (2026-12-22).
+  const proc = spawn(await findChrome(), ['--headless=new', '--no-sandbox', '--disable-gpu', '--password-store=basic', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1300,1000', 'about:blank'], {
     stdio: 'ignore',
     env: { PATH: '/usr/bin:/bin', HOME: profile },
   });

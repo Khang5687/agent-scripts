@@ -116,6 +116,24 @@ $('f3').addEventListener('submit', (e) => {
 });
 </script>`;
 
+// NetIQ Access Manager (RMIT myApps): one form, username box Ecom_User_ID, password Ecom_Password. v=odd: a username box
+// whose name no selector knows (only its place before the password box tells).
+const netiqPage = (v) => `<!doctype html><meta charset=utf-8><title>NetIQ Access Manager</title>
+<body style="font:16px sans-serif;margin:40px"><div id=err></div>
+<form id=f method=post action="/nidp/portal" onsubmit="return false"><input type=hidden name=option value=credential>
+<input type=checkbox name=remember>
+<input type=text ${v === 'odd' ? 'id=j_uid name=j_uid' : 'id=Ecom_User_ID name=Ecom_User_ID'} style="width:300px;height:30px">
+<input type=password id=Ecom_Password name=Ecom_Password style="width:300px;height:30px">
+<input type=submit value=Login style="width:120px;height:32px"></form>
+<script>
+const cfg = ${JSON.stringify({ user: USER, pass: PASS })};
+document.getElementById('f').addEventListener('submit', () => {
+  const u = document.querySelector('input[type=text]').value, p = document.getElementById('Ecom_Password').value;
+  if (u === cfg.user && p === cfg.pass) location.href = '/dashboard';
+  else document.getElementById('err').textContent = u ? 'Login failed, please try again.' : 'Please enter your user name.';
+});
+</script>`;
+
 // Microsoft's work/school sign-in (login.microsoftonline.com) as it looks to the engine: its ids and names, a phone push
 // first (v=push), the "Verify your identity" list, the authenticator-app code box, then "Stay signed in?".
 const msPage = (v) => `<!doctype html><meta charset=utf-8><title>Sign in to your account</title>
@@ -169,13 +187,15 @@ test.before(async () => {
     if (u.pathname === '/dashboard') return res.end('<!doctype html><title>Home</title><p>Welcome, you are in.</p>');
     if (u.pathname === '/captcha') return res.end('<!doctype html><p>Please complete the captcha to continue.</p>');
     if (u.pathname === '/ms') return res.end(msPage(u.searchParams.get('v') ?? 'code'));
+    if (u.pathname === '/netiq') return res.end(netiqPage(u.searchParams.get('v') ?? 'netiq'));
     return res.end(sitePage(u.searchParams.get('v') ?? 'two'));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   siteUrl = `http://127.0.0.1:${server.address().port}`;
   if (!chrome) return;
   profile = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-vault-chrome-'));
-  chromeProc = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+  // --password-store=basic: without it Chrome waits on the desktop keyring and never loads an http page (2026-12-22).
+  chromeProc = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--password-store=basic', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
   for (let i = 0; i < 150 && !cdpPort; i++) {
     cdpPort = Number((await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[0]) || 0;
     if (!cdpPort) await new Promise((r) => setTimeout(r, 100));
@@ -345,6 +365,17 @@ test('Microsoft: a phone push is switched to the authenticator code, then "Stay 
     assert.match(r.reason, /stopped at phone approval/);
     assert.equal(await inTab(t, `document.getElementById('s3').hidden`), false, 'the other-way link was not clicked');
   } finally { await closeTab(t); }
+});
+
+test('NetIQ (RMIT myApps): the username goes into Ecom_User_ID, and an unknown username box next to the password is found too', { skip }, async () => {
+  for (const v of ['netiq', 'odd']) {
+    const t = await openTab(`${siteUrl}/netiq?v=${v}`);
+    try {
+      const r = await fillLogin(cdpPort, login(), quick);
+      assert.equal(r.ok, true, `${v}: ${JSON.stringify(r)}`);
+      assert.equal(await inTab(t, 'location.pathname'), '/dashboard', v);
+    } finally { await closeTab(t); }
+  }
 });
 
 test('no browser on the port is a plain failure, not a hang', async () => {
