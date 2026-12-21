@@ -194,7 +194,7 @@ test.before(async () => {
   siteUrl = `http://127.0.0.1:${server.address().port}`;
   if (!chrome) return;
   profile = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-vault-chrome-'));
-  // --password-store=basic: without it Chrome waits on the desktop keyring and never loads an http page (2026-12-22).
+  // --password-store=basic: without it this throwaway Chrome hangs before loading any http page (Omen, 2026-12-22).
   chromeProc = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--password-store=basic', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
   for (let i = 0; i < 150 && !cdpPort; i++) {
     cdpPort = Number((await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[0]) || 0;
